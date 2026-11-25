@@ -180,10 +180,10 @@ describe("selling", () => {
   });
 
   it("credit limit blocks a sales order", async () => {
-    const tight = await saveCustomer({ name: "Tight Shop", creditLimit: 5000, creditDays: 7 });
+    const tight = await saveCustomer({ name: "Tight Shop", customerType: "Retail shop", ownerName: "Owner", phone: "0300-1234567", address: "Main Road", creditLimit: 5000, creditDays: 7 });
     const so = await createSalesOrder({ customerId: tight.id, warehouseId: s.godown.id, lines: [{ itemId: s.tea.id, qty: 6, rate: 1000 }] });
     await expect(submitSalesOrder(so.id)).rejects.toThrow(/Credit limit exceeded/);
-    await saveCustomer({ name: "Tight Shop", creditLimit: 5000, creditDays: 7, creditOverride: true }, tight.id);
+    await saveCustomer({ name: "Tight Shop", customerType: "Retail shop", ownerName: "Owner", phone: "0300-1234567", address: "Main Road", creditLimit: 5000, creditDays: 7, creditOverride: true }, tight.id);
     await submitSalesOrder(so.id);
   });
 

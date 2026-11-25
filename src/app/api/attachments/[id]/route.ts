@@ -1,5 +1,8 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { isDocKind } from "@/lib/docs-meta";
+import { logDoc } from "@/server/activity";
 import { deleteAttachment, getAttachment } from "@/server/attachments";
+import { denied } from "@/server/auth/guard";
 import { DomainError } from "@/server/util";
 
 /** Types the browser may show inline. Everything else is served as a download. */
@@ -7,6 +10,8 @@ const INLINE = /^(image\/(png|jpe?g|gif|webp|bmp|avif)|application\/pdf|text\/pl
 
 /** GET /api/attachments/12 → file bytes. Add ?download=1 to force a download. */
 export async function GET(req: NextRequest, ctx: RouteContext<"/api/attachments/[id]">) {
+  const no = await denied("admin");
+  if (no) return no;
   const { id } = await ctx.params;
   const a = await getAttachment(Number(id));
   if (!a) return new NextResponse("Not found", { status: 404 });
@@ -27,9 +32,13 @@ export async function GET(req: NextRequest, ctx: RouteContext<"/api/attachments/
 }
 
 export async function DELETE(_req: NextRequest, ctx: RouteContext<"/api/attachments/[id]">) {
+  const no = await denied("admin");
+  if (no) return no;
   const { id } = await ctx.params;
   try {
+    const a = await getAttachment(Number(id));
     await deleteAttachment(Number(id));
+    if (a && isDocKind(a.docKind)) await logDoc("file_removed", a.docKind, a.docId, undefined, a.fileName);
     return NextResponse.json({ ok: true });
   } catch (e) {
     if (e instanceof DomainError) return NextResponse.json({ error: e.message }, { status: 404 });

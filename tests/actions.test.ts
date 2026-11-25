@@ -1,6 +1,16 @@
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDocAction, docAction, saveMasterAction } from "@/app/actions";
-import { closeDb, resetDb, seedBasics } from "./helpers";
+import { setTenantOverride } from "@/db";
+import { authDb } from "@/db";
+import { distributors } from "@/db/schema";
+import { closeDb, makeUser, resetDb, seedBasics, tokenFor } from "./helpers";
+
+// Act like a browser request: the session cookie decides who (and which distributor) is calling.
+const jar = vi.hoisted(() => ({ token: undefined as string | undefined }));
+vi.mock("next/headers", () => ({
+  cookies: async () => ({ get: (n: string) => (jar.token && n === "dms_session" ? { name: n, value: jar.token } : undefined), set() {}, delete() {} }),
+  headers: async () => new Headers(),
+}));
 
 type Seed = Awaited<ReturnType<typeof seedBasics>>;
 let s: Seed;
@@ -8,6 +18,9 @@ let s: Seed;
 beforeEach(async () => {
   await resetDb();
   s = await seedBasics();
+  const [d] = await authDb.select().from(distributors);
+  jar.token = await tokenFor((await makeUser(d.id)).id);
+  setTenantOverride(null); // from here on the tenant comes from the cookie, as in production
 });
 afterAll(closeDb);
 
@@ -75,9 +88,16 @@ describe("server actions with form-shaped input", () => {
   });
 
   it("master save: blank credit limit means unlimited; duplicate names are friendly", async () => {
-    const ok = await saveMasterAction("customers", { name: "New Shop", creditLimit: "", creditDays: "7", territoryId: "", salespersonId: "" });
-    expect(ok).toEqual({ ok: true });
-    const dup = await saveMasterAction("customers", { name: "New Shop", creditLimit: "", creditDays: "0" });
+    const ok = await saveMasterAction("customers", { name: "New Shop", customerType: "Retail shop", ownerName: "Owner", phone: "0300-1234567", address: "Main Road", creditLimit: "", creditDays: "7", territoryId: "", salespersonId: "" });
+    expect(ok).toMatchObject({ ok: true });
+    const dup = await saveMasterAction("customers", { name: "New Shop", customerType: "Retail shop", ownerName: "Owner", phone: "0300-1234567", address: "Main Road", creditLimit: "", creditDays: "0" });
     expect(dup).toEqual({ ok: false, error: "That name or code already exists" });
+  });
+
+  it("customer: type, owner, phone and address are required", async () => {
+    const res = await saveMasterAction("customers", { name: "No Contact Shop", customerType: "Retail shop", ownerName: "", phone: "0300-1234567", address: "X", creditLimit: "" });
+    expect(res).toEqual({ ok: false, error: "Owner name is required" });
+    const short = await saveMasterAction("customers", { name: "No Contact Shop", customerType: "Retail shop", ownerName: "A", phone: "123", address: "X", creditLimit: "" });
+    expect(short).toEqual({ ok: false, error: "Phone number looks too short" });
   });
 });

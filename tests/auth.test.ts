@@ -1,0 +1,355 @@
+import { eq, sql } from "drizzle-orm";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createDocAction, saveMasterAction } from "@/app/actions";
+import { authDb, db, runAsTenant, setTenantOverride } from "@/db";
+import { items, salespersons, sessions, userTokens, users } from "@/db/schema";
+import { authorize, AuthError } from "@/server/auth/dal";
+import { hashPassword, verifyPassword } from "@/server/auth/password";
+import { allow } from "@/server/auth/rate-limit";
+import { changePassword, consumeToken, login, peekToken, signUp } from "@/server/auth/service";
+import { createSession, destroyUserSessions, findSessionUser } from "@/server/auth/session";
+import { inviteUser, listTeam, newLink, revokeInvite, setActive, updateUser } from "@/server/auth/team";
+import { saveItem, saveSalesperson } from "@/server/masters";
+import { closeDb, makeUser, newTenant, resetDb, tokenFor } from "./helpers";
+
+const jar = vi.hoisted(() => ({ token: undefined as string | undefined }));
+vi.mock("next/headers", () => ({
+  cookies: async () => ({ get: (n: string) => (jar.token && n === "dms_session" ? { name: n, value: jar.token } : undefined), set() {}, delete() {} }),
+  headers: async () => new Headers(),
+}));
+
+const ctx = { ip: "10.0.0.1" };
+const PW = "correct horse battery";
+
+beforeEach(async () => {
+  await resetDb();
+  jar.token = undefined;
+});
+afterAll(closeDb);
+
+const asSession = async (userId: number) => {
+  const { token } = await createSession(userId);
+  const u = await findSessionUser(token);
+  return u!;
+};
+
+describe("passwords", () => {
+  it("hash is salted and verifies only the right password", async () => {
+    const a = await hashPassword(PW);
+    const b = await hashPassword(PW);
+    expect(a).not.toBe(b);
+    expect(a.startsWith("scrypt$")).toBe(true);
+    expect(await verifyPassword(PW, a)).toBe(true);
+    expect(await verifyPassword("wrong password", a)).toBe(false);
+    expect(await verifyPassword(PW, "garbage")).toBe(false);
+  });
+});
+
+describe("sign-up and login", () => {
+  it("sign-up creates a distributor and its admin; login works; email is case-insensitive", async () => {
+    const u = await signUp({ distributorName: "Al Madina", name: "Owner", email: "Owner@Example.com", password: PW }, ctx);
+    expect(u.role).toBe("admin");
+    expect(u.email).toBe("owner@example.com");
+    expect(u.passwordHash).not.toContain(PW);
+    const again = await login({ email: "OWNER@example.com", password: PW }, ctx);
+    expect(again.id).toBe(u.id);
+  });
+
+  it("rejects duplicate emails, weak passwords and bad emails", async () => {
+    await signUp({ distributorName: "Alpha Co", name: "A", email: "a@example.com", password: PW }, ctx);
+    await expect(signUp({ distributorName: "Other", name: "B", email: "A@example.com", password: PW }, ctx)).rejects.toThrow(/already exists/);
+    await expect(signUp({ distributorName: "Other", name: "B", email: "b@example.com", password: "short" }, ctx)).rejects.toThrow();
+    await expect(signUp({ distributorName: "Other", name: "B", email: "not-an-email", password: PW }, ctx)).rejects.toThrow();
+  });
+
+  it("gives the same generic error for unknown email and wrong password", async () => {
+    await signUp({ distributorName: "Alpha Co", name: "A", email: "a@example.com", password: PW }, ctx);
+    const unknown = await login({ email: "nobody@example.com", password: PW }, ctx).catch((e) => e.message);
+    const wrong = await login({ email: "a@example.com", password: "nope nope nope" }, ctx).catch((e) => e.message);
+    expect(unknown).toBe("Invalid email or password");
+    expect(wrong).toBe(unknown);
+  });
+
+  it("locks the account after repeated failures, even for the right password", async () => {
+    await signUp({ distributorName: "Alpha Co", name: "A", email: "a@example.com", password: PW }, ctx);
+    for (let i = 0; i < 5; i++) await login({ email: "a@example.com", password: "bad bad bad bad" }, ctx).catch(() => {});
+    await expect(login({ email: "a@example.com", password: PW }, ctx)).rejects.toThrow(/Too many failed attempts/);
+    // an admin-side unlock is not needed: the lock expires
+    await authDb.update(users).set({ lockedUntil: new Date(Date.now() - 1000) }).where(eq(users.email, "a@example.com"));
+    await expect(login({ email: "a@example.com", password: PW }, ctx)).resolves.toBeTruthy();
+  });
+
+  it("disabled users cannot sign in", async () => {
+    const d = await newTenant("D");
+    const u = await makeUser(d.id, { status: "disabled", email: "x@example.com" });
+    await expect(login({ email: u.email, password: PW }, ctx)).rejects.toThrow(/disabled/);
+  });
+
+  it("rate limiter blocks after max hits in the window", async () => {
+    const r = [];
+    for (let i = 0; i < 4; i++) r.push(await allow("t:key", 3, 60));
+    expect(r).toEqual([true, true, true, false]);
+  });
+});
+
+describe("sessions", () => {
+  it("only the raw token works, expiry and disabling end the session", async () => {
+    const d = await newTenant("D");
+    const u = await makeUser(d.id);
+    const { token } = await createSession(u.id);
+    const [stored] = await authDb.select().from(sessions);
+    expect(stored.tokenHash).not.toBe(token); // never stored in the clear
+    expect((await findSessionUser(token))?.id).toBe(u.id);
+    expect(await findSessionUser("bogus")).toBeNull();
+
+    await authDb.update(sessions).set({ expiresAt: new Date(Date.now() - 1000) });
+    expect(await findSessionUser(token)).toBeNull();
+
+    const t2 = (await createSession(u.id)).token;
+    await authDb.update(users).set({ status: "disabled" }).where(eq(users.id, u.id));
+    expect(await findSessionUser(t2)).toBeNull();
+  });
+
+  it("destroyUserSessions can keep the current session", async () => {
+    const d = await newTenant("D");
+    const u = await makeUser(d.id);
+    const a = await asSession(u.id);
+    const b = await asSession(u.id);
+    await destroyUserSessions(u.id, a.sessionId);
+    expect(await authDb.select().from(sessions)).toHaveLength(1);
+    expect((await authDb.select().from(sessions))[0].id).toBe(a.sessionId);
+    expect(b.sessionId).not.toBe(a.sessionId);
+  });
+});
+
+describe("invite flow", () => {
+  it("admin invites → person sets own password → can sign in; link is single use", async () => {
+    const admin = await asSession((await makeUser((await newTenant("D")).id)).id);
+    const inv = await inviteUser(admin, { name: "Ali", email: "Ali@Example.com", role: "salesperson" });
+    expect(inv.user.status).toBe("invited");
+    expect(inv.user.distributorId).toBe(admin.distributorId);
+    expect(inv.user.passwordHash).toBeNull();
+
+    const [row] = await authDb.select().from(userTokens);
+    expect(row.tokenHash).not.toBe(inv.token); // only the hash is kept
+
+    await expect(login({ email: "ali@example.com", password: "anything goes" }, ctx)).rejects.toThrow("Invalid email or password");
+
+    const info = await peekToken(inv.token);
+    expect(info).toMatchObject({ kind: "invite", name: "Ali", role: "salesperson" });
+
+    const joined = await consumeToken(inv.token, "ali's own secret");
+    expect(joined.status).toBe("active");
+    expect((await login({ email: "ali@example.com", password: "ali's own secret" }, ctx)).id).toBe(joined.id);
+
+    await expect(consumeToken(inv.token, "another password")).rejects.toThrow(/invalid or has expired/);
+    expect(await peekToken(inv.token)).toBeNull();
+  });
+
+  it("expired, replaced and weak-password links are refused", async () => {
+    const admin = await asSession((await makeUser((await newTenant("D")).id)).id);
+    const inv = await inviteUser(admin, { name: "Ali", email: "ali@example.com", role: "delivery" });
+    await expect(consumeToken(inv.token, "short")).rejects.toThrow();
+
+    const fresh = await newLink(admin, inv.user.id); // regenerating kills the old link
+    expect(await peekToken(inv.token)).toBeNull();
+    expect(await peekToken(fresh.token)).not.toBeNull();
+
+    await authDb.update(userTokens).set({ expiresAt: new Date(Date.now() - 1000) });
+    expect(await peekToken(fresh.token)).toBeNull();
+  });
+
+  it("reset link changes the password and signs the user out everywhere", async () => {
+    const d = await newTenant("D");
+    const admin = await asSession((await makeUser(d.id)).id);
+    const staff = await makeUser(d.id, { role: "salesperson", email: "s@example.com" });
+    const old = (await createSession(staff.id)).token;
+    const link = await newLink(admin, staff.id);
+    expect(link.kind).toBe("reset");
+    await consumeToken(link.token, "brand new password");
+    expect(await findSessionUser(old)).toBeNull();
+    await expect(login({ email: "s@example.com", password: PW }, ctx)).rejects.toThrow();
+    await expect(login({ email: "s@example.com", password: "brand new password" }, ctx)).resolves.toBeTruthy();
+  });
+
+  it("changePassword needs the current password and signs out other sessions", async () => {
+    const d = await newTenant("D");
+    const u = await makeUser(d.id);
+    const keep = await asSession(u.id);
+    const other = (await createSession(u.id)).token;
+    await expect(changePassword(u.id, "wrong wrong", "new password 1", keep.sessionId)).rejects.toThrow(/incorrect/);
+    await changePassword(u.id, PW, "new password 1", keep.sessionId);
+    expect(await findSessionUser(other)).toBeNull();
+    expect(await findSessionUser((await tokenFor(u.id)))).not.toBeNull();
+    await expect(login({ email: u.email, password: "new password 1" }, ctx)).resolves.toBeTruthy();
+  });
+});
+
+describe("team management guards", () => {
+  it("cannot touch another distributor's users", async () => {
+    const a = await newTenant("A");
+    const b = await newTenant("B");
+    const adminA = await asSession((await makeUser(a.id)).id);
+    const victim = await makeUser(b.id, { role: "salesperson" });
+    await expect(setActive(adminA, victim.id, false)).rejects.toThrow(/not found/i);
+    await expect(newLink(adminA, victim.id)).rejects.toThrow(/not found/i);
+    await expect(updateUser(adminA, victim.id, { name: "x", role: "admin" })).rejects.toThrow(/not found/i);
+    await expect(revokeInvite(adminA, victim.id)).rejects.toThrow(/not found/i);
+    expect((await listTeam(adminA)).map((m) => m.id)).not.toContain(victim.id);
+  });
+
+  it("keeps at least one admin and never lets you lock yourself out", async () => {
+    const d = await newTenant("D");
+    const admin = await asSession((await makeUser(d.id)).id);
+    await expect(setActive(admin, admin.id, false)).rejects.toThrow(/own login/);
+    await expect(updateUser(admin, admin.id, { name: "Me", role: "delivery" })).rejects.toThrow();
+
+    const second = await makeUser(d.id, { email: "second@example.com" });
+    await updateUser(admin, second.id, { name: "Second", role: "salesperson" }); // fine: another admin remains
+    await expect(updateUser(admin, admin.id, { name: "Me", role: "salesperson" })).rejects.toThrow();
+  });
+
+  it("disabling signs the user out; pending invites can be removed, joined users cannot", async () => {
+    const d = await newTenant("D");
+    const admin = await asSession((await makeUser(d.id)).id);
+    const staff = await makeUser(d.id, { role: "delivery", email: "d@example.com" });
+    const tok = (await createSession(staff.id)).token;
+    await setActive(admin, staff.id, false);
+    expect(await findSessionUser(tok)).toBeNull();
+    await expect(revokeInvite(admin, staff.id)).rejects.toThrow(/pending/);
+    await setActive(admin, staff.id, true);
+
+    const inv = await inviteUser(admin, { name: "Pending", email: "p@example.com", role: "salesperson" });
+    await revokeInvite(admin, inv.user.id);
+    expect(await peekToken(inv.token)).toBeNull();
+    expect(await authDb.select().from(users).where(eq(users.email, "p@example.com"))).toHaveLength(0);
+  });
+
+  it("only links salespersons that belong to the same distributor", async () => {
+    const a = await newTenant("A");
+    const b = await newTenant("B");
+    const adminA = await asSession((await makeUser(a.id)).id);
+    const spB = await runAsTenant(b.id, () => saveSalesperson({ name: "Bee" }));
+    await expect(inviteUser(adminA, { name: "X", email: "x@example.com", role: "salesperson", salespersonId: spB.id })).rejects.toThrow(/Unknown salesperson/);
+    const spA = await runAsTenant(a.id, () => saveSalesperson({ name: "Ay" }));
+    const ok = await inviteUser(adminA, { name: "X", email: "x@example.com", role: "salesperson", salespersonId: spA.id });
+    expect(ok.user.salespersonId).toBe(spA.id);
+  });
+
+  it("duplicate email is refused across distributors too (one email = one login)", async () => {
+    const a = await newTenant("A");
+    const b = await newTenant("B");
+    await makeUser(b.id, { email: "taken@example.com" });
+    const adminA = await asSession((await makeUser(a.id)).id);
+    await expect(inviteUser(adminA, { name: "X", email: "taken@example.com", role: "delivery" })).rejects.toThrow(/already exists/);
+  });
+});
+
+describe("authorization of server actions", () => {
+  it("signed-out callers are refused", async () => {
+    jar.token = undefined;
+    expect(await saveMasterAction("items", { code: "X", name: "X" })).toEqual({ ok: false, error: "Please sign in" });
+    expect(await createDocAction("receipt", {}, false)).toEqual({ ok: false, error: "Please sign in" });
+    await expect(authorize("admin")).rejects.toBeInstanceOf(AuthError);
+  });
+
+  it("salesperson and delivery logins are refused (their screens don't exist yet)", async () => {
+    const d = await newTenant("D");
+    for (const role of ["salesperson", "delivery"] as const) {
+      const u = await makeUser(d.id, { role });
+      jar.token = await tokenFor(u.id);
+      expect(await saveMasterAction("items", { code: "X", name: "X" })).toEqual({ ok: false, error: "You are not allowed to do that" });
+      await expect(authorize("admin")).rejects.toMatchObject({ status: 403 });
+    }
+  });
+
+  it("an invalid cookie is the same as signed out", async () => {
+    jar.token = "forged-token";
+    expect(await saveMasterAction("items", { code: "X", name: "X" })).toEqual({ ok: false, error: "Please sign in" });
+  });
+});
+
+describe("tenant isolation (row-level security)", () => {
+  it("each distributor sees only its own rows; same codes and doc numbers can repeat", async () => {
+    const a = await newTenant("A");
+    const b = await newTenant("B");
+    const itemA = await runAsTenant(a.id, () => saveItem({ code: "TEA", name: "Tea A" }));
+    const itemB = await runAsTenant(b.id, () => saveItem({ code: "TEA", name: "Tea B" })); // same code: fine per tenant
+    expect(itemA.id).not.toBe(itemB.id);
+
+    const seenByA = await runAsTenant(a.id, () => db.select().from(items));
+    const seenByB = await runAsTenant(b.id, () => db.select().from(items));
+    expect(seenByA.map((i) => i.name)).toEqual(["Tea A"]);
+    expect(seenByB.map((i) => i.name)).toEqual(["Tea B"]);
+
+    // guessing the other tenant's id gets nothing, and cannot modify it
+    expect(await runAsTenant(a.id, () => db.select().from(items).where(eq(items.id, itemB.id)))).toHaveLength(0);
+    const upd = await runAsTenant(a.id, () => db.update(items).set({ name: "hacked" }).where(eq(items.id, itemB.id)).returning());
+    expect(upd).toHaveLength(0);
+    const del = await runAsTenant(a.id, () => db.delete(items).where(eq(items.id, itemB.id)).returning());
+    expect(del).toHaveLength(0);
+    expect((await runAsTenant(b.id, () => db.select().from(items)))[0].name).toBe("Tea B");
+
+    // duplicates inside one tenant are still rejected
+    await expect(runAsTenant(a.id, () => saveItem({ code: "TEA", name: "again" }))).rejects.toThrow();
+  });
+
+  it("document numbers count separately per distributor", async () => {
+    const { nextNo } = await import("@/server/numbering");
+    const a = await newTenant("A");
+    const b = await newTenant("B");
+    const num = (t: number) => runAsTenant(t, () => db.transaction((tx) => nextNo(tx, "SI", "2026-11-01")));
+    expect(await num(a.id)).toBe("SI-2026-00001");
+    expect(await num(a.id)).toBe("SI-2026-00002");
+    expect(await num(b.id)).toBe("SI-2026-00001");
+  });
+
+  it("no tenant → nothing visible and nothing writable (fails closed)", async () => {
+    const a = await newTenant("A");
+    await runAsTenant(a.id, () => saveItem({ code: "T", name: "T" }));
+    setTenantOverride(null);
+    expect(await db.select().from(items)).toHaveLength(0);
+    await expect(db.insert(items).values({ code: "Z", name: "Z" })).rejects.toThrow();
+  });
+
+  it("a row cannot be written into another tenant's id (WITH CHECK)", async () => {
+    const a = await newTenant("A");
+    const b = await newTenant("B");
+    await expect(
+      runAsTenant(a.id, () => db.insert(salespersons).values({ name: "Sneaky", distributorId: b.id })),
+    ).rejects.toThrow();
+  });
+
+  it("the web request's tenant comes from the session cookie", async () => {
+    const a = await newTenant("A");
+    const b = await newTenant("B");
+    await runAsTenant(a.id, () => saveItem({ code: "A1", name: "A item" }));
+    await runAsTenant(b.id, () => saveItem({ code: "B1", name: "B item" }));
+    setTenantOverride(null); // no override: resolve from the cookie like a real request
+    const userA = await makeUser(a.id);
+    jar.token = await tokenFor(userA.id);
+    expect((await db.select().from(items)).map((i) => i.code)).toEqual(["A1"]);
+    const userB = await makeUser(b.id);
+    jar.token = await tokenFor(userB.id);
+    expect((await db.select().from(items)).map((i) => i.code)).toEqual(["B1"]);
+  });
+
+  it("the app role cannot bypass row-level security", async () => {
+    const r = await authDb.execute<{ bad: boolean }>(sql`SELECT (rolsuper OR rolbypassrls) AS bad FROM pg_roles WHERE rolname = current_user`);
+    expect(r.rows[0].bad).toBe(false);
+  });
+
+  it("every table is either tenant-scoped with a policy or on the explicit allow-list", async () => {
+    const GLOBAL = new Set(["distributors", "users", "sessions", "user_tokens", "rate_limits"]);
+    const r = await authDb.execute<{ t: string; has_col: boolean; rls: boolean; forced: boolean; policies: number }>(sql`
+      SELECT c.relname AS t,
+        EXISTS (SELECT 1 FROM information_schema.columns k WHERE k.table_name = c.relname AND k.table_schema = 'public' AND k.column_name = 'distributor_id') AS has_col,
+        c.relrowsecurity AS rls, c.relforcerowsecurity AS forced,
+        (SELECT count(*)::int FROM pg_policies p WHERE p.tablename = c.relname) AS policies
+      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relname NOT LIKE '\\_\\_drizzle%'`);
+    const problems = r.rows.filter((x) => !GLOBAL.has(x.t) && !(x.has_col && x.rls && x.forced && x.policies > 0)).map((x) => x.t);
+    // A new table must get a distributor_id + RLS policy (see migration 0006), or be listed in GLOBAL on purpose.
+    expect(problems).toEqual([]);
+  });
+});

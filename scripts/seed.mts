@@ -4,18 +4,29 @@
  */
 import "dotenv/config";
 import { sql } from "drizzle-orm";
+import { Pool } from "pg";
 
-const { db, pool } = await import("../src/db/index.ts");
+const { authDb, db, pool, authPool, setTenantOverride } = await import("../src/db/index.ts");
+const { distributors, users } = await import("../src/db/schema.ts");
+const { hashPassword } = await import("../src/server/auth/password.ts");
 const M = await import("../src/server/masters.ts");
 const P = await import("../src/server/purchasing.ts");
 const S = await import("../src/server/selling.ts");
 const I = await import("../src/server/inventory.ts");
 const { addDays, today } = await import("../src/server/util.ts");
 
-const tables = await db.execute<{ tablename: string }>(
-  sql`SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename NOT LIKE '__drizzle%'`,
-);
-await db.execute(sql.raw(`TRUNCATE ${tables.rows.map((r) => `"${r.tablename}"`).join(", ")} RESTART IDENTITY CASCADE`));
+// TRUNCATE ... RESTART IDENTITY needs ownership, so wipe with the admin connection.
+const admin = new Pool({ connectionString: process.env.ADMIN_DATABASE_URL || process.env.DATABASE_URL });
+const tables = await admin.query<{ tablename: string }>("SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename NOT LIKE '__drizzle%'");
+await admin.query(`TRUNCATE ${tables.rows.map((r) => `"${r.tablename}"`).join(", ")} RESTART IDENTITY CASCADE`);
+await admin.end();
+
+// One demo distributor with an admin login; everything below is created inside it.
+const adminEmail = process.env.SEED_ADMIN_EMAIL ?? "admin@demo.local";
+const adminPassword = process.env.SEED_ADMIN_PASSWORD ?? "demo-password-123";
+const [demo] = await authDb.insert(distributors).values({ name: "Demo Distributor" }).returning();
+await authDb.insert(users).values({ distributorId: demo.id, name: "Demo Admin", email: adminEmail, role: "admin", status: "active", passwordHash: await hashPassword(adminPassword) });
+setTenantOverride(demo.id);
 
 const t = today();
 const godown = await M.saveWarehouse({ name: "Main Godown", kind: "godown" });
@@ -37,10 +48,10 @@ const bisc = await M.saveItem({ code: "BSC-12", name: "Biscuit Family Pack", pcs
 const oil = await M.saveItem({ code: "OIL-5L", name: "Cooking Oil 5L", pcsPerCarton: 4, hasBatch: true, buyRate: 2650, sellRate: 2850, reorderLevel: 20 });
 const soap = await M.saveItem({ code: "SOAP-100", name: "Bath Soap 100g", pcsPerCarton: 72, buyRate: 62, sellRate: 75, reorderLevel: 144 });
 
-const bilal = await M.saveCustomer({ name: "Bilal General Store", ownerName: "Bilal Ahmed", phone: "0333-1000001", territoryId: saddar.id, salespersonId: ali.id, creditLimit: 150000, creditDays: 15 });
-const madina = await M.saveCustomer({ name: "Madina Karyana", ownerName: "Haji Aslam", phone: "0333-1000002", territoryId: saddar.id, salespersonId: ali.id, creditLimit: 80000, creditDays: 7 });
-const city = await M.saveCustomer({ name: "City Mart", ownerName: "Faisal", phone: "0333-1000003", territoryId: sat.id, salespersonId: usman.id, creditLimit: 300000, creditDays: 30 });
-await M.saveCustomer({ name: "Rehman Cash & Carry", ownerName: "Abdul Rehman", territoryId: sat.id, salespersonId: usman.id, creditLimit: 0, creditDays: 0 });
+const bilal = await M.saveCustomer({ name: "Bilal General Store", customerType: "General store (Kiryana)", ownerName: "Bilal Ahmed", phone: "0333-1000001", address: "Saddar Bazaar", territoryId: saddar.id, salespersonId: ali.id, creditLimit: 150000, creditDays: 15 });
+const madina = await M.saveCustomer({ name: "Madina Karyana", customerType: "General store (Kiryana)", ownerName: "Haji Aslam", phone: "0333-1000002", address: "Saddar Main Road", territoryId: saddar.id, salespersonId: ali.id, creditLimit: 80000, creditDays: 7 });
+const city = await M.saveCustomer({ name: "City Mart", customerType: "Supermarket / Mart", ownerName: "Faisal", phone: "0333-1000003", address: "Satellite Town", territoryId: sat.id, salespersonId: usman.id, creditLimit: 300000, creditDays: 30 });
+await M.saveCustomer({ name: "Rehman Cash & Carry", customerType: "Cash & Carry", ownerName: "Abdul Rehman", phone: "0333-1000004", address: "Satellite Town Market", territoryId: sat.id, salespersonId: usman.id, creditLimit: 0, creditDays: 0 });
 
 // Opening stock for soap, then a purchase order for tea/biscuits received short.
 const open = await I.createStockAdjustment({ warehouseId: godown.id, reason: "opening", lines: [{ itemId: soap.id, qtyChange: 720, rate: 62 }] });
@@ -137,4 +148,6 @@ const pending = await S.createSalesOrder({ customerId: city.id, salespersonId: u
 await S.submitSalesOrder(pending.id);
 
 console.log("Seeded demo data. Overdue example:", a.inv.no);
+console.log(`Sign in at /login with ${adminEmail} / ${adminPassword}`);
 await pool.end();
+await authPool.end();

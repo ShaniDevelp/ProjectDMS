@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useMemo, useState, useTransition, type ReactNode } from "react";
 import { createDocAction } from "@/app/actions";
+import { createRepOrderAction } from "@/app/rep-actions";
 import { DOC_META, docHref, fmtMoney, fmtQty, type DocKind } from "@/lib/docs-meta";
 import type { FormOptions, Prefill } from "@/server/queries";
 import { PendingAttachments, uploadFiles } from "./Attachments";
@@ -19,6 +20,10 @@ type Line = {
   pcs: string;
   rate: string;
   rejected: string;
+  /** Free pieces from a supplier scheme (PO / GRN). */
+  free: string;
+  /** extra = free on top of the qty; included = qty already contains the free pieces (pay for qty - free). */
+  freeMode: "extra" | "included";
   batchNo: string;
   expiry: string;
   sourceId: number | null;
@@ -43,6 +48,7 @@ const CFG: Record<DocKind, { lines: LineMode; rate: "sell" | "buy" | null; fixed
 /** Sentinel <option> value that opens the "add new" popup instead of selecting. */
 const ADD = "__add__";
 
+type WhKind = "godown" | "van";
 type QuickKind = "customers" | "suppliers" | "salespersons" | "warehouses" | "items";
 const QUICK: Record<QuickKind, { title: string; option: string; subtitle: string }> = {
   customers: { title: "New customer (shop)", option: "+ Add new customer…", subtitle: "Saved to Setup → Customers and selected here." },
@@ -52,7 +58,7 @@ const QUICK: Record<QuickKind, { title: string; option: string; subtitle: string
   items: { title: "New item", option: "+ Add new item…", subtitle: "Saved to Setup → Items and selected on this line." },
 };
 
-type Lists = Omit<FormOptions, "stock">;
+type Lists = Omit<FormOptions, "stock" | "batches" | "customerTypes">;
 type ItemOpt = Lists["items"][number];
 type CustomerOpt = Lists["customers"][number];
 
@@ -104,6 +110,8 @@ const blankLine = (): Line => ({
   pcs: "",
   rate: "",
   rejected: "",
+  free: "",
+  freeMode: "extra",
   batchNo: "",
   expiry: "",
   sourceId: null,
@@ -112,7 +120,21 @@ const blankLine = (): Line => ({
   dir: "add",
 });
 
-export function DocForm({ kind, options, prefill }: { kind: DocKind; options: FormOptions; prefill: Prefill | null }) {
+export function DocForm({
+  kind,
+  options,
+  prefill,
+  defaults,
+  rep = false,
+}: {
+  /** Salesperson mode: own shops only, fixed prices, no warehouse / salesperson / attachments, books straight away. */
+  rep?: boolean;
+  kind: DocKind;
+  options: FormOptions;
+  prefill: Prefill | null;
+  /** Starting values from the URL, e.g. ?customer=5 from the customer ledger. */
+  defaults?: { customerId?: string; supplierId?: string };
+}) {
   const router = useRouter();
   const cfg = CFG[kind];
   const meta = DOC_META[kind];
@@ -137,12 +159,21 @@ export function DocForm({ kind, options, prefill }: { kind: DocKind; options: Fo
       warehouseId: String(ph.warehouseId ?? firstGodown?.id ?? ""),
       fromWarehouseId: String(firstGodown?.id ?? ""),
       toWarehouseId: String(lists.warehouses.find((w) => w.kind === "van")?.id ?? ""),
-      customerId: ph.customerId ? String(ph.customerId) : "",
-      supplierId: ph.supplierId ? String(ph.supplierId) : "",
-      salespersonId: ph.salespersonId ? String(ph.salespersonId) : "",
-      amount: ph.amount ? String(ph.amount) : "",
-      method: "cash",
+      customerId: ph.customerId ? String(ph.customerId) : (defaults?.customerId ?? ""),
+      supplierId: ph.supplierId ? String(ph.supplierId) : (defaults?.supplierId ?? ""),
+      salespersonId: ph.salespersonId
+        ? String(ph.salespersonId)
+        : String(options.customers.find((c) => String(c.id) === defaults?.customerId)?.salesperson_id ?? ""),
+      amount: ph.collected ? String(ph.collected) : ph.amount ? String(ph.amount) : "",
+      method: ph.method ? String(ph.method) : "cash",
+      reference: ph.reference ? String(ph.reference) : "",
       reason: kind === "stock_adjustment" ? "count" : "unsold",
+      // Sales invoice: how the shop pays for this delivery. Cash-only shops (limit 0) default to paid.
+      payMode:
+        options.customers.find((c) => String(c.id) === String(ph.customerId ?? defaults?.customerId ?? ""))?.credit_limit === 0 ? "full" : "credit",
+      paidAmount: "",
+      paidMethod: "cash",
+      paidReference: "",
     };
     return h;
   });
@@ -162,6 +193,7 @@ export function DocForm({ kind, options, prefill }: { kind: DocKind; options: Fo
           rate: String(Number(l.rate ?? 0)),
           sourceId: Number(l.po_line_id ?? l.grn_line_id ?? l.so_line_id ?? l.invoice_line_id),
           maxQty: l.max_qty !== undefined ? Number(l.max_qty) : null,
+          free: Number(l.free_qty ?? 0) ? String(Number(l.free_qty)) : "",
         };
       });
     }
@@ -170,23 +202,49 @@ export function DocForm({ kind, options, prefill }: { kind: DocKind; options: Fo
   const patch = (key: number, p: Partial<Line>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...p } : l)));
 
   const qtyOf = (l: Line) => (Number(l.ctn) || 0) * ppc(l.itemId) + (Number(l.pcs) || 0);
-  const amountOf = (l: Line) => qtyOf(l) * (Number(l.rate) || 0);
+  // Supplier schemes (PO / GRN): free pieces are either extra on top of the qty, or included in it.
+  const hasFree = kind === "purchase_order" || kind === "grn";
+  const freeOf = (l: Line) => (hasFree ? Number(l.free) || 0 : 0);
+  const freeTooMany = (l: Line) => hasFree && l.freeMode === "included" && freeOf(l) > qtyOf(l);
+  /** Pieces you pay for. */
+  const paidOf = (l: Line) => (hasFree && l.freeMode === "included" ? Math.max(0, qtyOf(l) - freeOf(l)) : qtyOf(l));
+  /** Pieces that go into stock. */
+  const stockOf = (l: Line) => paidOf(l) + freeOf(l);
+  const amountOf = (l: Line) => paidOf(l) * (Number(l.rate) || 0);
   const total = lines.reduce((s, l) => s + amountOf(l), 0);
+  // Sales invoice: always "Pending" when made, even for a cash-only shop. The delivery man collects on delivery and the
+  // office books the receipt then, so nothing is paid here.
+  const paidNow = 0;
+  const onCredit = Math.max(0, total - paidNow);
 
   const stockWh = kind === "stock_transfer" ? head.fromWarehouseId : head.warehouseId;
   const available = (itemId: string) =>
     options.stock.find((s) => String(s.item_id) === itemId && String(s.warehouse_id) === stockWh)?.qty ?? 0;
 
+  /** Goods leave (or are promised) here, so the quantity must be in stock. */
+  const checksStock = !rep && (kind === "sales_order" || kind === "sales_invoice" || kind === "stock_transfer");
+  const lacksStock = (l: Line) => checksStock && !!l.itemId && qtyOf(l) > available(l.itemId);
   const setItem = (key: number, it: ItemOpt | undefined, prevRate: string) => {
     const rate = cfg.rate === "sell" ? it?.sell_rate : cfg.rate === "buy" ? it?.buy_rate : 0;
     patch(key, { itemId: it ? String(it.id) : "", rate: rate ? String(rate) : prevRate });
   };
 
   const pickCustomer = (c: CustomerOpt | undefined, id: string) =>
-    setHead((h) => ({ ...h, customerId: id, salespersonId: c?.salesperson_id ? String(c.salesperson_id) : h.salespersonId }));
+    setHead((h) => ({
+      ...h,
+      customerId: id,
+      salespersonId: c?.salesperson_id ? String(c.salesperson_id) : h.salespersonId,
+      // Cash-only shop: start with "Paid in full now". Any other shop: nothing paid yet (the delivery man records payment).
+      payMode: "credit",
+    }));
 
   // ───── quick-add popup ─────
-  const [quick, setQuick] = useState<{ kind: QuickKind; pick: (opt: Record<string, unknown>) => void } | null>(null);
+  const [quick, setQuick] = useState<{
+    kind: QuickKind;
+    pick: (opt: Record<string, unknown>) => void;
+    initial?: Record<string, unknown>;
+    title?: string;
+  } | null>(null);
   const closeQuick = useCallback(() => setQuick(null), []);
   const onQuickSaved = (row: Record<string, unknown>) => {
     if (!quick) return;
@@ -196,8 +254,10 @@ export function DocForm({ kind, options, prefill }: { kind: DocKind; options: Fo
     setQuick(null);
   };
   /** onChange for a select that has an "+ Add new…" entry. */
-  const withAdd = (qk: QuickKind, onValue: (v: string) => void, pick: (opt: Record<string, unknown>) => void) => (v: string) =>
-    v === ADD ? setQuick({ kind: qk, pick }) : onValue(v);
+  const withAdd =
+    (qk: QuickKind, onValue: (v: string) => void, pick: (opt: Record<string, unknown>) => void, preset?: { initial: Record<string, unknown>; title: string }) =>
+    (v: string) =>
+      v === ADD ? setQuick({ kind: qk, pick, ...preset }) : onValue(v);
 
   // ───── build the payload expected by the server schemas ─────
   function payload(): unknown {
@@ -208,6 +268,11 @@ export function DocForm({ kind, options, prefill }: { kind: DocKind; options: Fo
       case "sales_invoice":
         return {
           ...base,
+          ...(kind === "sales_invoice" && {
+            paidNow,
+            paidMethod: head.paidMethod,
+            paidReference: head.paidReference || null,
+          }),
           customerId: head.customerId,
           salespersonId: head.salespersonId || null,
           warehouseId: head.warehouseId,
@@ -215,7 +280,12 @@ export function DocForm({ kind, options, prefill }: { kind: DocKind; options: Fo
           lines: used.map((l) => ({ soLineId: l.sourceId, itemId: l.itemId, qty: qtyOf(l), rate: l.rate || 0 })),
         };
       case "purchase_order":
-        return { ...base, supplierId: head.supplierId, warehouseId: head.warehouseId, lines: used.map((l) => ({ itemId: l.itemId, qty: qtyOf(l), rate: l.rate || 0 })) };
+        return {
+          ...base,
+          supplierId: head.supplierId,
+          warehouseId: head.warehouseId,
+          lines: used.map((l) => ({ itemId: l.itemId, qty: paidOf(l), freeQty: freeOf(l), rate: l.rate || 0 })),
+        };
       case "grn":
         return {
           ...base,
@@ -226,8 +296,9 @@ export function DocForm({ kind, options, prefill }: { kind: DocKind; options: Fo
           lines: used.map((l) => ({
             poLineId: l.sourceId,
             itemId: l.itemId,
-            qty: qtyOf(l),
+            qty: paidOf(l),
             rejectedQty: Number(l.rejected) || 0,
+            freeQty: freeOf(l),
             rate: l.rate || 0,
             batchNo: l.batchNo || null,
             expiryDate: l.expiry || null,
@@ -289,10 +360,29 @@ export function DocForm({ kind, options, prefill }: { kind: DocKind; options: Fo
 
   const [files, setFiles] = useState<File[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [tried, setTried] = useState(false);
   const [pending, start] = useTransition();
+  /** GRN: batch-tracked items must have a batch no. and expiry before saving. */
+  const batchMissing = (l: Line) => {
+    if (kind !== "grn" || !itemById.get(l.itemId)?.has_batch || stockOf(l) <= 0) return { no: false, exp: false };
+    return { no: !l.batchNo.trim(), exp: !l.expiry };
+  };
   const save = (submit: boolean) =>
     start(async () => {
       setError(null);
+      setTried(true);
+      const noBatch = lines.filter((l) => l.itemId && (batchMissing(l).no || batchMissing(l).exp));
+      if (noBatch.length)
+        return setError(
+          `Enter the batch no. and expiry date for: ${noBatch.map((l) => itemById.get(l.itemId)?.name).join(", ")}. These items are batch tracked (copy it from the carton).`,
+        );
+      const bad = lines.find((l) => l.itemId && freeTooMany(l));
+      if (bad) return setError(`${itemById.get(bad.itemId)?.name ?? "An item"}: free pieces (${freeOf(bad)}) can't be more than the total qty (${qtyOf(bad)}) when they are included.`);
+      if (rep) {
+        const r = await createRepOrderAction(payload());
+        if (!r.ok) return setError(r.error);
+        return router.push(`/rep/orders/${r.id}?placed=1`);
+      }
       const res = await createDocAction(kind, payload(), submit);
       if (!res.ok && !res.id) return setError(res.error);
       // The document exists now (submitted, or saved as draft): attach the proof files to it.
@@ -305,32 +395,83 @@ export function DocForm({ kind, options, prefill }: { kind: DocKind; options: Fo
   const fromSource = !!prefill;
   const showRate = cfg.lines === "items" || cfg.lines === "grn" || cfg.lines === "bill";
 
-  const whSelect = (k: string, label: string) => (
-    <Fld label={label}>
-      <select
-        className="input"
-        value={head[k]}
-        onChange={(e) => withAdd("warehouses", (v) => set(k, v), (o) => set(k, String(o.id)))(e.target.value)}
-      >
-        <option value="">Select…</option>
-        <option value={ADD}>{QUICK.warehouses.option}</option>
-        {lists.warehouses.map((w) => (
-          <option key={w.id} value={w.id}>
-            {w.name} {w.kind === "van" ? "(van)" : ""}
-          </option>
-        ))}
-      </select>
-    </Fld>
-  );
+  // Warehouses (godowns) and vans are never mixed in one dropdown. Documents that can use either
+  // get a Warehouse / Van switch; buying and sales orders only ever use warehouses.
+  const WH_ONLY = kind === "purchase_order" || kind === "grn" || kind === "sales_order";
+  const kindOf = (id: string) => lists.warehouses.find((w) => String(w.id) === id)?.kind as WhKind | undefined;
+  const [whType, setWhType] = useState<Record<string, WhKind>>(() => ({
+    warehouseId: WH_ONLY ? "godown" : (kindOf(head.warehouseId) ?? "godown"),
+    fromWarehouseId: kindOf(head.fromWarehouseId) ?? "godown",
+    toWarehouseId: kindOf(head.toWarehouseId) ?? "van",
+  }));
+
+  const switchType = (k: string, t: WhKind) => {
+    setWhType((w) => ({ ...w, [k]: t }));
+    if (kindOf(head[k]) !== t) set(k, String(lists.warehouses.find((w) => w.kind === t)?.id ?? ""));
+  };
+
+  const whSelect = (k: string, label: string) => {
+    const t: WhKind = WH_ONLY ? "godown" : whType[k];
+    const word = t === "van" ? "van" : "warehouse";
+    const opts = lists.warehouses.filter((w) => w.kind === t);
+    return (
+      <div>
+        <div className="mb-1 flex items-center justify-between gap-2">
+          <label className="label mb-0">{WH_ONLY ? (label ? `${label} warehouse *` : "Warehouse *") : `${label} *`}</label>
+          {!WH_ONLY && (
+            <div className="inline-flex rounded-md bg-slate-100 p-0.5 text-[11px] font-medium" role="group" aria-label={`${label}: warehouse or van`}>
+              {(["godown", "van"] as const).map((x) => (
+                <button
+                  key={x}
+                  type="button"
+                  aria-pressed={t === x}
+                  onClick={() => switchType(k, x)}
+                  className={`rounded px-2 py-0.5 ${t === x ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-800"}`}
+                >
+                  {x === "van" ? "Van" : "Warehouse"}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        <select
+          className="input"
+          value={kindOf(head[k]) === t ? head[k] : ""}
+          onChange={(e) =>
+            withAdd(
+              "warehouses",
+              (v) => set(k, v),
+              (o) => {
+                setWhType((w) => ({ ...w, [k]: (o.kind as WhKind) ?? t }));
+                set(k, String(o.id));
+              },
+              { initial: { kind: t }, title: t === "van" ? "New van" : "New warehouse" },
+            )(e.target.value)
+          }
+        >
+          <option value="">{opts.length ? `Select ${word}…` : `No ${word}s yet`}</option>
+          <option value={ADD}>+ Add new {word}…</option>
+          {opts.map((w) => (
+            <option key={w.id} value={w.id}>
+              {w.name}
+            </option>
+          ))}
+        </select>
+      </div>
+    );
+  };
 
   const customer = lists.customers.find((c) => String(c.id) === head.customerId);
   const showCredit = customer && (kind === "sales_order" || kind === "sales_invoice" || kind === "receipt");
-  const exposureAfter = customer ? customer.balance + (kind === "sales_order" || kind === "sales_invoice" ? total : 0) : 0;
-  const overLimit = customer && customer.credit_limit !== null && exposureAfter > customer.credit_limit;
+  const exposureAfter = customer ? customer.balance + (kind === "sales_order" ? total : kind === "sales_invoice" ? onCredit : 0) : 0;
+  const noStock = lines.some(lacksStock);
+  const cashOnlyOrder = kind === "sales_order" && customer?.credit_limit === 0;
+  const overLimit = customer && customer.credit_limit !== null && exposureAfter > customer.credit_limit && !cashOnlyOrder;
 
-  const usedLines = lines.filter((l) => l.itemId && qtyOf(l) > 0);
-  const totalPcs = usedLines.reduce((s, l) => s + qtyOf(l), 0);
-  const listHref = docHref(kind);
+  const usedLines = lines.filter((l) => l.itemId && qtyOf(l) + freeOf(l) > 0);
+  const totalPcs = usedLines.reduce((s, l) => s + paidOf(l), 0);
+  const totalFree = usedLines.reduce((s, l) => s + freeOf(l), 0);
+  const listHref = rep ? "/rep/orders" : docHref(kind);
 
   return (
     <div className="space-y-4 pb-24">
@@ -353,7 +494,7 @@ export function DocForm({ kind, options, prefill }: { kind: DocKind; options: Fo
                 }
               >
                 <option value="">Select…</option>
-                <option value={ADD}>{QUICK.customers.option}</option>
+                {!rep && <option value={ADD}>{QUICK.customers.option}</option>}
                 {lists.customers.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name}
@@ -380,7 +521,7 @@ export function DocForm({ kind, options, prefill }: { kind: DocKind; options: Fo
               </select>
             </Fld>
           )}
-          {(kind === "sales_order" || kind === "sales_invoice" || kind === "receipt") && (
+          {!rep && (kind === "sales_order" || kind === "sales_invoice" || kind === "receipt") && (
             <Fld label={kind === "receipt" ? "Collected by" : "Salesperson"}>
               <select
                 className="input"
@@ -388,7 +529,7 @@ export function DocForm({ kind, options, prefill }: { kind: DocKind; options: Fo
                 onChange={(e) => withAdd("salespersons", (v) => set("salespersonId", v), (o) => set("salespersonId", String(o.id)))(e.target.value)}
               >
                 <option value="">—</option>
-                <option value={ADD}>{QUICK.salespersons.option}</option>
+                {kind !== "receipt" && <option value={ADD}>{QUICK.salespersons.option}</option>}
                 {lists.salespersons.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.name}
@@ -399,17 +540,23 @@ export function DocForm({ kind, options, prefill }: { kind: DocKind; options: Fo
           )}
           {kind === "stock_transfer" ? (
             <>
-              {whSelect("fromWarehouseId", "From *")}
-              {whSelect("toWarehouseId", "To *")}
+              {whSelect("fromWarehouseId", "From")}
+              {whSelect("toWarehouseId", "To")}
             </>
           ) : (
             cfg.lines &&
+            !rep &&
             kind !== "purchase_bill" &&
-            whSelect("warehouseId", kind === "sales_return" ? "Return into *" : kind === "grn" || kind === "purchase_order" ? "Receive into *" : "Warehouse *")
+            whSelect(
+              "warehouseId",
+              kind === "sales_return" ? "Return into" : kind === "grn" || kind === "purchase_order" ? "Receive into" : kind === "sales_invoice" ? "Deliver from" : kind === "stock_adjustment" ? "Stock at" : "",
+            )
           )}
-          <Fld label="Date">
-            <input type="date" className="input" value={head.date} onChange={(e) => set("date", e.target.value)} />
-          </Fld>
+          {!rep && (
+            <Fld label="Date">
+              <input type="date" className="input" value={head.date} onChange={(e) => set("date", e.target.value)} />
+            </Fld>
+          )}
           {(kind === "receipt" || kind === "supplier_payment") && (
             <>
               <Fld label="Amount (Rs) *">
@@ -487,6 +634,7 @@ export function DocForm({ kind, options, prefill }: { kind: DocKind; options: Fo
             <span className="text-slate-500">
               Credit days: <b className="text-slate-800">{customer.credit_days}</b>
             </span>
+            {cashOnlyOrder && <span className="text-slate-600">Cash-only shop: no credit. Payment is taken when it is delivered.</span>}
             {overLimit && kind !== "receipt" && <span className="font-medium text-red-700">This {meta.title.toLowerCase()} will go over the credit limit.</span>}
           </div>
         )}
@@ -513,6 +661,79 @@ export function DocForm({ kind, options, prefill }: { kind: DocKind; options: Fo
               )
             }
           />
+          {rep ? (
+            <ul className="divide-y divide-slate-100">
+              {lines.map((l, idx) => {
+                const it = itemById.get(l.itemId);
+                const q = qtyOf(l);
+                return (
+                  <li key={l.key} className="space-y-3 px-4 py-3">
+                    <div className="flex items-start gap-2">
+                      <span className="mt-2 w-4 shrink-0 text-xs tabular-nums text-slate-400">{idx + 1}</span>
+                      <select
+                        className="input py-2.5 text-base sm:text-sm"
+                        aria-label="Item"
+                        value={l.itemId}
+                        onChange={(e) => setItem(l.key, itemById.get(e.target.value), l.rate)}
+                      >
+                        <option value="">Select item…</option>
+                        {lists.items.map((i) => (
+                          <option key={i.id} value={i.id}>
+                            {i.name} ({i.code})
+                          </option>
+                        ))}
+                      </select>
+                      {lines.length > 1 && (
+                        <button
+                          type="button"
+                          className="rounded-md p-2 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                          aria-label="Remove item"
+                          onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))}
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </div>
+                    {it && (
+                      <div className="grid grid-cols-2 items-end gap-3 pl-6">
+                        {it.pcs_per_carton > 1 ? (
+                          <label>
+                            <span className="label">Cartons</span>
+                            <input
+                              className="input py-2.5 text-right text-base tabular-nums sm:text-sm"
+                              inputMode="numeric"
+                              placeholder="0"
+                              value={l.ctn}
+                              onChange={(e) => patch(l.key, { ctn: e.target.value.replace(/\D/g, "") })}
+                            />
+                          </label>
+                        ) : (
+                          <span />
+                        )}
+                        <label>
+                          <span className="label">{it.pcs_per_carton > 1 ? "Loose pieces" : "Pieces"}</span>
+                          <input
+                            className="input py-2.5 text-right text-base tabular-nums sm:text-sm"
+                            inputMode="numeric"
+                            placeholder="0"
+                            value={l.pcs}
+                            onChange={(e) => patch(l.key, { pcs: e.target.value.replace(/\D/g, "") })}
+                          />
+                        </label>
+                        <div className="col-span-2 flex items-center justify-between rounded-md bg-slate-50 px-3 py-2 text-sm">
+                          <span className="text-slate-500">
+                            {q ? <b className="text-slate-800">{fmtQty(q, it.pcs_per_carton)}</b> : "No quantity yet"}
+                            {Number(l.rate) > 0 && <span className="ml-1 text-xs">× {fmtMoney(Number(l.rate))}/pc</span>}
+                          </span>
+                          <b className="tabular-nums text-slate-900">{amountOf(l) ? fmtMoney(amountOf(l)) : "—"}</b>
+                        </div>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
           <div className="overflow-x-auto">
             <table className="tbl">
               <thead>
@@ -522,6 +743,11 @@ export function DocForm({ kind, options, prefill }: { kind: DocKind; options: Fo
                   {kind === "stock_adjustment" && <th className="w-32">Add / Remove</th>}
                   <th className="w-20">Ctn</th>
                   <th className="w-20">Pcs</th>
+                  {hasFree && (
+                    <th className="w-32" title="Pieces the supplier gives free under a scheme. Choose whether they come on top of the qty (Extra) or are part of it (Included). Never charged, added to stock at zero cost.">
+                      Free pcs 🎁
+                    </th>
+                  )}
                   {kind === "grn" && <th className="w-24">Rejected pcs</th>}
                   {(showRate || kind === "stock_adjustment") && <th className="w-28">Rate / pc</th>}
                   {(kind === "grn" || kind === "stock_adjustment") && <th>Batch / Expiry</th>}
@@ -538,10 +764,10 @@ export function DocForm({ kind, options, prefill }: { kind: DocKind; options: Fo
                   const avail = l.itemId ? available(l.itemId) : null;
                   const short =
                     avail !== null &&
-                    (kind === "sales_invoice" || kind === "stock_transfer" || (kind === "stock_adjustment" && l.dir === "remove")) &&
+                    (kind === "sales_order" || kind === "sales_invoice" || kind === "stock_transfer" || (kind === "stock_adjustment" && l.dir === "remove")) &&
                     q > avail;
                   const lockedItem = cfg.fixed || l.sourceId !== null;
-                  const showStock = avail !== null && kind !== "purchase_order" && kind !== "grn";
+                  const showStock = !rep && avail !== null && kind !== "purchase_order" && kind !== "grn";
                   return (
                     <tr key={l.key} className="group">
                       <td className="pt-3.5 text-xs tabular-nums text-slate-400">{idx + 1}</td>
@@ -559,7 +785,7 @@ export function DocForm({ kind, options, prefill }: { kind: DocKind; options: Fo
                           }
                         >
                           <option value="">Select item…</option>
-                          {!lockedItem && <option value={ADD}>{QUICK.items.option}</option>}
+                          {!lockedItem && !rep && <option value={ADD}>{QUICK.items.option}</option>}
                           {lists.items.map((i) => (
                             <option key={i.id} value={i.id}>
                               {i.name} ({i.code})
@@ -569,9 +795,10 @@ export function DocForm({ kind, options, prefill }: { kind: DocKind; options: Fo
                         {it && (
                           <div className="mt-1 flex flex-wrap gap-1.5 text-xs">
                             {it.pcs_per_carton > 1 && <Chip>{it.pcs_per_carton} pcs/ctn</Chip>}
-                            {showStock && <Chip tone={avail! <= 0 ? "red" : short ? "amber" : "green"}>In stock: {fmtQty(avail!, it.pcs_per_carton)}</Chip>}
+                            {showStock && <Chip tone={avail! <= 0 || short ? "red" : "green"}>In stock: {fmtQty(avail!, it.pcs_per_carton)}</Chip>}
                             {l.maxQty !== null && <Chip>Can return: {fmtQty(l.maxQty, it.pcs_per_carton)}</Chip>}
                             {it.has_batch && <Chip>Batch tracked</Chip>}
+                            {hasFree && <MarginChip buy={Number(l.rate) || 0} sell={it.sell_rate} paid={paidOf(l)} free={freeOf(l)} />}
                           </div>
                         )}
                       </td>
@@ -602,6 +829,40 @@ export function DocForm({ kind, options, prefill }: { kind: DocKind; options: Fo
                           onChange={(e) => patch(l.key, { pcs: e.target.value.replace(/\D/g, "") })}
                         />
                       </td>
+                      {hasFree && (
+                        <td>
+                          <input
+                            className="input border-emerald-200 bg-emerald-50/40 text-right tabular-nums"
+                            inputMode="numeric"
+                            placeholder="0"
+                            aria-label="Free pieces"
+                            value={l.free}
+                            onChange={(e) => patch(l.key, { free: e.target.value.replace(/\D/g, "") })}
+                          />
+                          {freeOf(l) > 0 && (
+                            <div className="mt-1 grid grid-cols-2 overflow-hidden rounded-md border border-slate-200 text-[11px] font-medium" role="radiogroup" aria-label="Free pieces are">
+                              {(
+                                [
+                                  ["extra", "Extra", "On top of the qty: you get more pieces, pay for the full qty."],
+                                  ["included", "Included", "Part of the qty: same pieces, you pay for fewer."],
+                                ] as const
+                              ).map(([m, label, tip]) => (
+                                <button
+                                  key={m}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={l.freeMode === m}
+                                  title={tip}
+                                  onClick={() => patch(l.key, { freeMode: m })}
+                                  className={`px-1 py-1 ${l.freeMode === m ? "bg-emerald-600 text-white" : "bg-white text-slate-600 hover:bg-slate-50"}`}
+                                >
+                                  {label}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </td>
+                      )}
                       {kind === "grn" && (
                         <td>
                           <input
@@ -618,7 +879,7 @@ export function DocForm({ kind, options, prefill }: { kind: DocKind; options: Fo
                           <input
                             className="input text-right tabular-nums"
                             inputMode="decimal"
-                            disabled={kind === "stock_adjustment" && l.dir === "remove"}
+                            disabled={rep || (kind === "stock_adjustment" && l.dir === "remove")}
                             placeholder={kind === "stock_adjustment" ? "auto" : "0"}
                             value={l.rate}
                             onChange={(e) => patch(l.key, { rate: e.target.value })}
@@ -631,9 +892,28 @@ export function DocForm({ kind, options, prefill }: { kind: DocKind; options: Fo
                       {(kind === "grn" || kind === "stock_adjustment") && (
                         <td>
                           {it?.has_batch && (kind === "grn" || l.dir === "add") ? (
-                            <div className="flex gap-1">
-                              <input className="input w-28" placeholder="Batch no." value={l.batchNo} onChange={(e) => patch(l.key, { batchNo: e.target.value })} />
-                              <input type="date" className="input w-36" value={l.expiry} onChange={(e) => patch(l.key, { expiry: e.target.value })} />
+                            <div>
+                              <div className="flex gap-1">
+                                <input
+                                  className={`input w-28 ${tried && batchMissing(l).no ? "border-red-400 bg-red-50" : ""}`}
+                                  placeholder="Batch no. *"
+                                  aria-label="Batch number (required)"
+                                  aria-invalid={tried && batchMissing(l).no}
+                                  value={l.batchNo}
+                                  onChange={(e) => patch(l.key, { batchNo: e.target.value })}
+                                />
+                                <input
+                                  type="date"
+                                  className={`input w-36 ${tried && batchMissing(l).exp ? "border-red-400 bg-red-50" : ""}`}
+                                  aria-label="Expiry date (required)"
+                                  aria-invalid={tried && batchMissing(l).exp}
+                                  value={l.expiry}
+                                  onChange={(e) => patch(l.key, { expiry: e.target.value })}
+                                />
+                              </div>
+                              <div className={`mt-1 text-xs ${tried && (batchMissing(l).no || batchMissing(l).exp) ? "font-medium text-red-600" : "text-slate-400"}`}>
+                                {tried && (batchMissing(l).no || batchMissing(l).exp) ? "Batch no. and expiry are required" : "Required · from the carton"}
+                              </div>
                             </div>
                           ) : (
                             <span className="text-xs text-slate-400">{it?.has_batch ? "auto (first expiry)" : "—"}</span>
@@ -650,10 +930,29 @@ export function DocForm({ kind, options, prefill }: { kind: DocKind; options: Fo
                       )}
                       <td className={`num whitespace-nowrap pt-3.5 ${short ? "font-semibold text-red-600" : "text-slate-700"}`}>
                         {q ? (it ? fmtQty(q, it.pcs_per_carton) : q) : <span className="text-slate-300">—</span>}
+                        {freeOf(l) > 0 &&
+                          (freeTooMany(l) ? (
+                            <div className="text-xs font-semibold text-red-600">free is more than qty</div>
+                          ) : l.freeMode === "included" ? (
+                            <div className="mt-0.5 text-xs leading-snug">
+                              <div className="font-medium text-emerald-700">incl. {freeOf(l)} free 🎁</div>
+                              <div className="text-slate-500">pay for {paidOf(l)}</div>
+                              <div className="border-t border-slate-200 font-semibold text-slate-800">{stockOf(l)} pcs in stock</div>
+                            </div>
+                          ) : (
+                            <div className="mt-0.5 text-xs leading-snug">
+                              <div className="text-slate-500">{q} paid</div>
+                              <div className="font-medium text-emerald-700">+ {freeOf(l)} free 🎁</div>
+                              <div className="border-t border-slate-200 font-semibold text-slate-800">= {stockOf(l)} pcs in stock</div>
+                            </div>
+                          ))}
                         {short && <div className="text-xs font-normal">not enough stock</div>}
                       </td>
                       {showRate && (
-                        <td className="num whitespace-nowrap pt-3.5 font-medium">{amountOf(l) ? fmtMoney(amountOf(l)) : <span className="text-slate-300">—</span>}</td>
+                        <td className="num whitespace-nowrap pt-3.5 font-medium">
+                          {amountOf(l) ? fmtMoney(amountOf(l)) : <span className="text-slate-300">—</span>}
+                          {freeOf(l) > 0 && !freeTooMany(l) && <div className="text-xs font-normal text-slate-500">for {paidOf(l)} paid pcs only</div>}
+                        </td>
                       )}
                       {!cfg.fixed && (
                         <td className="pt-3">
@@ -673,6 +972,7 @@ export function DocForm({ kind, options, prefill }: { kind: DocKind; options: Fo
               </tbody>
             </table>
           </div>
+          )}
           {!cfg.fixed && (
             <button
               type="button"
@@ -685,7 +985,14 @@ export function DocForm({ kind, options, prefill }: { kind: DocKind; options: Fo
         </section>
       )}
 
+      {/* ───── Payment (sales invoice): always Pending until delivered ───── */}
+      {kind === "sales_invoice" && !rep && (
+        <p className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-2.5 text-sm text-slate-600">
+          Payment status will be <b>Pending</b>. Once the delivery man delivers it he records what the shop pays (nothing, part, or all).
+        </p>
+      )}
       {/* ───── Proof / attachments ───── */}
+      {!rep && (
       <section className="rounded-xl border border-slate-200 bg-white shadow-sm">
         <SectionHead
           title={`${kind === "receipt" || kind === "supplier_payment" ? "Payment proof" : "Attachments"}${files.length ? ` (${files.length})` : ""}`}
@@ -699,6 +1006,7 @@ export function DocForm({ kind, options, prefill }: { kind: DocKind; options: Fo
           <PendingAttachments files={files} onChange={setFiles} />
         </div>
       </section>
+      )}
 
       {error && <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
 
@@ -708,12 +1016,25 @@ export function DocForm({ kind, options, prefill }: { kind: DocKind; options: Fo
           <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1 text-sm text-slate-500">
             {cfg.lines && (
               <span>
-                {usedLines.length} item{usedLines.length === 1 ? "" : "s"} · {totalPcs} pcs
+                {usedLines.length} item{usedLines.length === 1 ? "" : "s"} · {totalPcs} {totalFree > 0 ? "paid" : "pcs"}
+                {totalFree > 0 && (
+                  <>
+                    <span className="ml-1 font-medium text-emerald-700">+ {totalFree} free 🎁</span>
+                    <span className="ml-1 font-semibold text-slate-700">= {totalPcs + totalFree} pcs</span>
+                  </>
+                )}
               </span>
             )}
             {showRate && (
               <span>
                 Total <span className="ml-1 text-lg font-semibold text-slate-900 tabular-nums">{fmtMoney(total)}</span>
+              </span>
+            )}
+            {noStock && <span className="font-medium text-red-700">Not enough stock: reduce the quantity marked in red to continue.</span>}
+            {kind === "sales_invoice" && paidNow > 0 && (
+              <span>
+                Paid now <b className="text-emerald-700 tabular-nums">{fmtMoney(paidNow)}</b> · On credit{" "}
+                <b className="text-slate-800 tabular-nums">{fmtMoney(onCredit)}</b>
               </span>
             )}
             {(kind === "receipt" || kind === "supplier_payment") && Number(head.amount) > 0 && (
@@ -726,31 +1047,50 @@ export function DocForm({ kind, options, prefill }: { kind: DocKind; options: Fo
             <Link href={listHref} className="btn">
               Cancel
             </Link>
-            <button type="button" className="btn" disabled={pending} onClick={() => save(false)}>
-              Save as draft
-            </button>
-            <button type="button" className="btn-primary px-4" disabled={pending} onClick={() => save(true)}>
-              {pending ? "Saving…" : "Save & Confirm"}
+            {!rep && (
+              <button type="button" className="btn" disabled={pending} onClick={() => save(false)}>
+                Save as draft
+              </button>
+            )}
+            <button type="button" className="btn-primary px-4" disabled={pending || noStock} title={noStock ? "Not enough stock for one or more items" : undefined} onClick={() => save(true)}>
+              {pending ? "Saving…" : rep ? "Place order" : "Save & Confirm"}
             </button>
           </div>
         </div>
       </div>
 
-      <Modal open={!!quick} title={quick ? QUICK[quick.kind].title : ""} subtitle={quick ? QUICK[quick.kind].subtitle : undefined} onClose={closeQuick}>
+      <Modal open={!!quick} title={quick ? (quick.title ?? QUICK[quick.kind].title) : ""} subtitle={quick ? QUICK[quick.kind].subtitle : undefined} onClose={closeQuick}>
         {quick && (
           <MasterForm
             key={quick.kind}
             kind={quick.kind}
-            initial={null}
+            initial={quick.initial ?? null}
             editId={null}
             territories={lists.territories}
             salespersons={lists.salespersons}
+            customerTypes={options.customerTypes}
             onSaved={onQuickSaved}
             onCancel={closeQuick}
           />
         )}
       </Modal>
     </div>
+  );
+}
+
+/**
+ * Buying side: what the distributor earns per piece when selling at the item's selling rate.
+ * Free scheme pieces lower the real cost: (paid qty × rate) ÷ (paid + free).
+ */
+function MarginChip({ buy, sell, paid, free }: { buy: number; sell: number; paid: number; free: number }) {
+  if (!buy || !sell) return null;
+  const cost = free > 0 && paid > 0 ? (paid * buy) / (paid + free) : buy;
+  const pct = ((sell - cost) / cost) * 100;
+  const tone = pct < 0 ? "red" : pct < 3 ? "amber" : "green";
+  return (
+    <Chip tone={tone}>
+      Sell {fmtMoney(sell)} · earn {pct.toFixed(1)}%{free > 0 && paid > 0 ? ` (with free: cost ${fmtMoney(cost)}/pc)` : ""}
+    </Chip>
   );
 }
 

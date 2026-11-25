@@ -43,7 +43,7 @@ export const DOC_EXTRA_LABEL: Partial<Record<DocKind, string>> = {
 /** What cancelling a submitted document undoes, in plain words (shown in the confirm popup and the banner). */
 export const CANCEL_EFFECT: Record<DocKind, string> = {
   sales_order: "The order is withdrawn and the shop's credit used by undelivered goods is freed.",
-  sales_invoice: "The goods go back into stock and the shop no longer owes this amount.",
+  sales_invoice: "The goods go back into stock and the shop no longer owes this amount. Any payment taken on delivery is cancelled with it.",
   sales_return: "The returned goods leave stock again and the credit given to the shop is taken back.",
   receipt: "The payment is removed from the shop's account and the invoices it paid become open again.",
   purchase_order: "The order to the supplier is withdrawn.",
@@ -85,4 +85,13 @@ export function fmtQty(qty: number, pcsPerCarton: number) {
 export function fmtMoney(n: number | string | null | undefined) {
   const v = Number(n ?? 0);
   return `Rs ${v.toLocaleString("en-PK", { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
+}
+
+/** Rs in short form for axes: 1,250 → 1.3k, 250,000 → 2.5L, 12,000,000 → 1.2Cr. */
+export function rsShort(v: number) {
+  const a = Math.abs(v);
+  if (a >= 1e7) return `${(v / 1e7).toFixed(a >= 1e8 ? 0 : 1)}Cr`;
+  if (a >= 1e5) return `${(v / 1e5).toFixed(a >= 1e6 ? 0 : 1)}L`;
+  if (a >= 1e3) return `${(v / 1e3).toFixed(a >= 1e4 ? 0 : 1)}k`;
+  return String(Math.round(v));
 }

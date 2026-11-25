@@ -1,0 +1,151 @@
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createDocAction } from "@/app/actions";
+import { createRepOrderAction } from "@/app/rep-actions";
+import { authDb, db, setTenantOverride } from "@/db";
+import { activityLog, distributors, salesOrders, soLines } from "@/db/schema";
+import { repMayVisit } from "@/lib/roles";
+import { latestActivity } from "@/server/activity";
+import { repDashboard, repFormOptions, repOrder, repOrders, repShops } from "@/server/rep";
+import { saveCustomer, saveSalesperson } from "@/server/masters";
+import { closeDb, makeUser, resetDb, seedBasics, tokenFor } from "./helpers";
+
+const shopData = { customerType: "Retail shop", ownerName: "Owner", phone: "0300-1234567", address: "Main Road" };
+
+const jar = vi.hoisted(() => ({ token: undefined as string | undefined }));
+vi.mock("next/headers", () => ({
+  cookies: async () => ({ get: (n: string) => (jar.token && n === "dms_session" ? { name: n, value: jar.token } : undefined), set() {}, delete() {} }),
+  headers: async () => new Headers(),
+}));
+// Queries wait for a web request before reading; there is none in a test.
+vi.mock("next/server", () => ({ connection: async () => {} }));
+
+type Seed = Awaited<ReturnType<typeof seedBasics>>;
+let s: Seed;
+let zed: { id: number };
+let zedShop: { id: number };
+let adminToken: string;
+let repToken: string;
+
+const lines = (qty = 12) => [{ itemId: String(s.tea.id), qty, rate: "1" }]; // rate is ignored by the server
+
+beforeEach(async () => {
+  await resetDb();
+  s = await seedBasics();
+  zed = await saveSalesperson({ name: "Zed" });
+  zedShop = await saveCustomer({ ...shopData, name: "Zed's Shop", salespersonId: zed.id, creditLimit: 100000, creditDays: 7 });
+  const [d] = await authDb.select().from(distributors);
+  adminToken = await tokenFor((await makeUser(d.id)).id);
+  repToken = await tokenFor((await makeUser(d.id, { role: "salesperson", name: "Ali Khan", salespersonId: s.ali.id })).id);
+  jar.token = repToken;
+  setTenantOverride(null);
+});
+afterAll(closeDb);
+
+describe("salesperson books an order", () => {
+  it("creates a confirmed order for their own shop, at the item's price, and the admin is notified", async () => {
+    const res = await createRepOrderAction({ customerId: String(s.shop.id), remarks: "deliver Friday", lines: lines(12) });
+    expect(res).toEqual({ ok: true, id: expect.any(Number) });
+
+    const [so] = await db.select().from(salesOrders);
+    expect(so.status).toBe("submitted");
+    expect(so.salespersonId).toBe(s.ali.id);
+    expect(so.customerId).toBe(s.shop.id);
+    const [l] = await db.select().from(soLines);
+    expect(Number(l.rate)).toBe(1000); // sent "1", priced from the item
+    expect(Number(so.total)).toBe(12000);
+
+    const feed = await latestActivity(5);
+    expect(feed.unread).toBe(1);
+    expect(feed.items[0]).toMatchObject({ actor: "Ali Khan", action: "submitted", entityKind: "sales_order", ref: so.no });
+    expect(feed.items[0].note).toMatch(/salesperson/i);
+  });
+
+  it("refuses another salesperson's shop, and nothing is saved", async () => {
+    const res = await createRepOrderAction({ customerId: String(zedShop.id), lines: lines() });
+    expect(res).toEqual({ ok: false, error: "That shop is not on your list" });
+    expect(await db.select().from(salesOrders)).toHaveLength(0);
+  });
+
+  it("leaves no half-saved order when the credit check fails", async () => {
+    const tight = await saveCustomer({ ...shopData, name: "Tiny Shop", salespersonId: s.ali.id, creditLimit: 500, creditDays: 7 });
+    const res = await createRepOrderAction({ customerId: String(tight.id), lines: lines(12) });
+    expect(res.ok).toBe(false);
+    expect(!res.ok && res.error).toMatch(/credit limit/i);
+    expect(await db.select().from(salesOrders)).toHaveLength(0);
+    expect(await db.select().from(activityLog)).toHaveLength(0);
+  });
+
+  it("rejects an empty order and bad quantities", async () => {
+    expect((await createRepOrderAction({ customerId: String(s.shop.id), lines: [] })).ok).toBe(false);
+    expect((await createRepOrderAction({ customerId: String(s.shop.id), lines: lines(0) })).ok).toBe(false);
+  });
+
+  it("is for salespeople only: admins and signed-out callers are refused", async () => {
+    jar.token = adminToken;
+    expect(await createRepOrderAction({ customerId: String(s.shop.id), lines: lines() })).toEqual({ ok: false, error: "You are not allowed to do that" });
+    jar.token = undefined;
+    expect(await createRepOrderAction({ customerId: String(s.shop.id), lines: lines() })).toEqual({ ok: false, error: "Please sign in" });
+    expect(await db.select().from(salesOrders)).toHaveLength(0);
+  });
+
+  it("a salesperson cannot call the admin document actions", async () => {
+    const res = await createDocAction("sales_invoice", { customerId: String(s.shop.id), warehouseId: String(s.godown.id), lines: [] }, true);
+    expect(res).toEqual({ ok: false, error: "You are not allowed to do that" });
+  });
+
+  it("a login not linked to a salesperson profile gets a clear message", async () => {
+    const [d] = await authDb.select().from(distributors);
+    jar.token = await tokenFor((await makeUser(d.id, { role: "salesperson", name: "Unlinked" })).id);
+    const res = await createRepOrderAction({ customerId: String(s.shop.id), lines: lines() });
+    expect(!res.ok && res.error).toMatch(/not linked/i);
+  });
+});
+
+describe("salesperson only sees their own data", () => {
+  beforeEach(async () => {
+    // One order each (admin books Zed's, Ali books his own).
+    jar.token = adminToken;
+    await createDocAction(
+      "sales_order",
+      { customerId: String(zedShop.id), salespersonId: String(zed.id), warehouseId: String(s.godown.id), lines: [{ itemId: String(s.oil.id), qty: 4, rate: "2800" }] },
+      true,
+    );
+    jar.token = repToken;
+    await createRepOrderAction({ customerId: String(s.shop.id), lines: lines(12) });
+  });
+
+  it("lists, details, dashboard and shops are pinned to the rep", async () => {
+    const mine = await repOrders(s.ali.id);
+    expect(mine).toHaveLength(1);
+    expect(mine[0].party).toBe("Bilal Store");
+
+    const theirs = await repOrders(zed.id);
+    expect(theirs).toHaveLength(1);
+    expect(await repOrder(s.ali.id, theirs[0].id)).toBeNull(); // someone else's order does not exist for Ali
+    expect((await repOrder(s.ali.id, mine[0].id))?.lines).toHaveLength(1);
+
+    const d = await repDashboard(s.ali.id);
+    expect(d.bookedMonth).toBe(12000);
+    expect(d.ordersMonth).toBe(1);
+    expect(d.toDeliver).toBe(1);
+    expect(d.shops).toBe(1);
+    expect(d.topShops.map((x) => x.name)).toEqual(["Bilal Store"]);
+
+    expect((await repShops(s.ali.id)).map((x) => x.name)).toEqual(["Bilal Store"]);
+  });
+
+  it("form options carry no cost prices, suppliers or other reps' shops", async () => {
+    const o = await repFormOptions(s.ali.id, { name: "Ali Khan" });
+    expect(o.customers.map((c) => c.name)).toEqual(["Bilal Store"]);
+    expect(o.suppliers).toEqual([]);
+    expect(o.items.every((i) => i.buy_rate === 0)).toBe(true);
+    expect(o.items.find((i) => i.id === s.tea.id)?.sell_rate).toBe(1000);
+  });
+});
+
+describe("where a salesperson may go", () => {
+  it("only the rep screens and the account page", () => {
+    for (const p of ["/rep", "/rep/orders", "/rep/orders/new", "/rep/orders/4", "/account"]) expect(repMayVisit(p)).toBe(true);
+    for (const p of ["/", "/docs/sales_invoice", "/masters/customers", "/reports/sales", "/team", "/repair", "/api/docs/sales_invoice/1"]) expect(repMayVisit(p)).toBe(false);
+  });
+});

@@ -1,10 +1,14 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { AssignDelivery } from "@/components/AssignDelivery";
 import { DocRowDelete } from "@/components/DocActions";
 import { QuickViewButton } from "@/components/QuickView";
-import { Badge, Card, Empty, Money, PageHeader } from "@/components/ui";
+import { Badge, Card, CustomerLink, Empty, Money, PageHeader, Pager, paginate, Summary, TabLink, withParams } from "@/components/ui";
+import { INVOICE_DELIVERY, type InvoiceDelivery } from "@/lib/delivery-meta";
 import { DOC_EXTRA_LABEL, DOC_META, docHref, fmtMoney, isDocKind, type DocKind } from "@/lib/docs-meta";
-import { listDocs } from "@/server/queries";
+import { requireAdmin } from "@/server/auth/dal";
+import { deliveryMen } from "@/server/delivery";
+import { formOptions, listDocs } from "@/server/queries";
 
 type Row = Awaited<ReturnType<typeof listDocs>>[number];
 
@@ -21,6 +25,9 @@ const PROGRESS: Partial<Record<DocKind, { verb: string; col: string }>> = {
   grn: { verb: "to bill", col: "Billed" },
 };
 
+/** Documents that carry a salesperson. */
+const HAS_REP: DocKind[] = ["sales_order", "sales_invoice", "receipt"];
+
 /** The one most useful next document for a row, created pre-filled from it. */
 function nextAction(kind: DocKind, r: Row): { kind: DocKind; label: string } | null {
   if (r.status !== "submitted") return null;
@@ -33,7 +40,8 @@ function nextAction(kind: DocKind, r: Row): { kind: DocKind; label: string } | n
     case "grn":
       return pending ? { kind: "purchase_bill", label: "Create Bill" } : null;
     case "sales_invoice":
-      return (r.open ?? 0) > 0 ? { kind: "receipt", label: "Receive Payment" } : null;
+      // Money is taken on delivery; the office only chases it once the goods are delivered.
+      return (r.open ?? 0) > 0 && (r.delivery?.state === "delivered" || r.delivery?.state === "partial") ? { kind: "receipt", label: "Receive Payment" } : null;
     case "purchase_bill":
       return (r.open ?? 0) > 0 ? { kind: "supplier_payment", label: "Pay" } : null;
     default:
@@ -41,52 +49,124 @@ function nextAction(kind: DocKind, r: Row): { kind: DocKind; label: string } | n
   }
 }
 
-function href(kind: DocKind, status: string | undefined, q: string | undefined) {
-  const p = new URLSearchParams();
-  if (status) p.set("status", status);
-  if (q) p.set("q", q);
-  const s = p.toString();
-  return s ? `${docHref(kind)}?${s}` : docHref(kind);
+/** Rows that pass every filter except the delivery one (so the dropdown counts match what you filtered). */
+function matchedBeforeDelivery(all: Row[], f: { needle: string; party: string; rep: string; from: string; to: string }) {
+  return all.filter(
+    (r) =>
+      (!f.needle || [r.no, r.party, r.extra ?? ""].some((v) => v.toLowerCase().includes(f.needle))) &&
+      (!f.party || String(r.partyId) === f.party) &&
+      (!f.rep || (f.rep === "none" ? r.repId === null : String(r.repId) === f.rep)) &&
+      (!f.from || r.date >= f.from) &&
+      (!f.to || r.date <= f.to),
+  );
+}
+
+const one = (v: string | string[] | undefined) => (typeof v === "string" ? v.trim() : "");
+const isDate = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v);
+
+/** "2026-12-05" → "5 Dec 2026" */
+function fmtDate(x: string) {
+  const [y, m, d] = x.split("-").map(Number);
+  if (!y || !m || !d) return x;
+  return `${d} ${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][m - 1]} ${y}`;
 }
 
 export default async function DocListPage({ params, searchParams }: PageProps<"/docs/[kind]">) {
   const { kind } = await params;
   if (!isDocKind(kind)) notFound();
   const sp = await searchParams;
-  const status = typeof sp.status === "string" && sp.status ? sp.status : undefined;
-  const q = typeof sp.q === "string" && sp.q.trim() ? sp.q.trim() : undefined;
 
   const meta = DOC_META[kind];
-  const all = await listDocs(kind);
+  const isInvoices = kind === "sales_invoice";
+  const admin = await requireAdmin();
+  const [all, opts, men] = await Promise.all([listDocs(kind), formOptions(), isInvoices ? deliveryMen(admin.distributorId) : Promise.resolve([])]);
   const showMoney = all.some((r) => r.total !== null);
   const showOpen = all.some((r) => r.open !== null);
+  const showDue = all.some((r) => r.dueDate !== null);
   const prog = PROGRESS[kind];
   const extraLabel = DOC_EXTRA_LABEL[kind];
-  const partyLabel = meta.party === "customer" ? "Customer" : meta.party === "supplier" ? "Supplier" : "Warehouse";
+  const hasRep = HAS_REP.includes(kind);
+  const partyLabel = meta.party === "customer" ? "Customer" : meta.party === "supplier" ? "Supplier" : kind === "stock_transfer" ? "From → To" : "Place";
+
+  // ───── what the party dropdown offers ─────
+  const partyOptions =
+    meta.party === "customer"
+      ? opts.customers.map((c) => ({ value: String(c.id), label: c.name }))
+      : meta.party === "supplier"
+        ? opts.suppliers.map((x) => ({ value: String(x.id), label: x.name }))
+        : kind === "stock_adjustment"
+          ? opts.warehouses.map((w) => ({ value: String(w.id), label: `${w.name}${w.kind === "van" ? " (van)" : ""}` }))
+          : [];
+
+  // ───── sort options (only the ones that make sense for this kind) ─────
+  const SORTS: Record<string, { label: string; cmp: (a: Row, b: Row) => number }> = {
+    new: { label: "Newest first", cmp: (a, b) => b.date.localeCompare(a.date) || b.id - a.id },
+    old: { label: "Oldest first", cmp: (a, b) => a.date.localeCompare(b.date) || a.id - b.id },
+    ...(showMoney
+      ? {
+          high: { label: "Amount (highest)", cmp: (a: Row, b: Row) => (b.total ?? 0) - (a.total ?? 0) },
+          low: { label: "Amount (lowest)", cmp: (a: Row, b: Row) => (a.total ?? 0) - (b.total ?? 0) },
+        }
+      : {}),
+    ...(showOpen ? { open: { label: "Still to pay (highest)", cmp: (a: Row, b: Row) => (b.open ?? 0) - (a.open ?? 0) } } : {}),
+    ...(showDue
+      ? {
+          due: {
+            label: "Due date (soonest)",
+            cmp: (a: Row, b: Row) => (a.dueDate ?? "9999").localeCompare(b.dueDate ?? "9999") || b.id - a.id,
+          },
+        }
+      : {}),
+    ...(prog ? { pending: { label: `Most ${prog.verb}`, cmp: (a: Row, b: Row) => (b.pendingAmt ?? 0) - (a.pendingAmt ?? 0) } } : {}),
+    party: { label: `${partyLabel} (A–Z)`, cmp: (a, b) => a.party.localeCompare(b.party) || b.id - a.id },
+  };
+
+  // ───── filters from the URL ─────
+  const status = one(sp.status);
+  const q = one(sp.q);
+  const party = one(sp.party);
+  const rep = hasRep ? one(sp.rep) : "";
+  const delivery = isInvoices && one(sp.delivery) in INVOICE_DELIVERY ? one(sp.delivery) : "";
+  const from = isDate(one(sp.from)) ? one(sp.from) : "";
+  const to = isDate(one(sp.to)) ? one(sp.to) : "";
+  const sort = one(sp.sort) in SORTS ? one(sp.sort) : "new";
+  const cur = { status, q, party, rep, delivery, from, to, sort: sort === "new" ? "" : sort };
+  const href = (patch: Record<string, string | number | null>) => withParams(docHref(kind), cur, patch);
+
+  const needle = q.toLowerCase();
+  // Everything except the status tab: cards and tab counts use this, so they match what you filtered.
+  const matched = all.filter(
+    (r) =>
+      (!needle || [r.no, r.party, r.extra ?? ""].some((v) => v.toLowerCase().includes(needle))) &&
+      (!party || String(r.partyId) === party) &&
+      (!rep || (rep === "none" ? r.repId === null : String(r.repId) === rep)) &&
+      (!delivery || (r.status === "submitted" && r.delivery?.state === delivery)) &&
+      (!from || r.date >= from) &&
+      (!to || r.date <= to),
+  );
+  const rows = matched.filter((r) => !status || r.badge.label === status).sort(SORTS[sort].cmp);
+  const pg = paginate(rows, sp.page);
 
   // Status tabs, in the order statuses first appear (newest first), with counts.
   const tabs = new Map<string, { tone: Row["badge"]["tone"]; count: number }>();
-  for (const r of all) {
-    const t = tabs.get(r.badge.label);
-    if (t) t.count++;
-    else tabs.set(r.badge.label, { tone: r.badge.tone, count: 1 });
-  }
+  for (const r of all) if (!tabs.has(r.badge.label)) tabs.set(r.badge.label, { tone: r.badge.tone, count: 0 });
+  for (const r of matched) tabs.get(r.badge.label)!.count++;
 
-  const needle = q?.toLowerCase();
-  const rows = all.filter(
-    (r) =>
-      (!status || r.badge.label === status) &&
-      (!needle || [r.no, r.party, r.extra ?? ""].some((v) => v.toLowerCase().includes(needle))),
-  );
-
-  // Summary across all live documents (ignores filters so the numbers stay stable).
-  const live = all.filter((r) => r.status === "submitted");
+  // ───── summary (live documents within the filters) ─────
+  const live = matched.filter((r) => r.status === "submitted");
   const pendingDocs = prog ? live.filter((r) => !r.closed && (r.pendingAmt ?? 0) > 0) : [];
   const pendingValue = pendingDocs.reduce((s, r) => s + (r.pendingAmt ?? 0), 0);
   const openValue = showOpen ? live.reduce((s, r) => s + Math.max(0, r.open ?? 0), 0) : 0;
   const overdue = showOpen ? live.filter((r) => (r.open ?? 0) > 0 && r.badge.label === "Overdue") : [];
-  const drafts = all.filter((r) => r.status === "draft").length;
+  const drafts = matched.filter((r) => r.status === "draft").length;
+  const liveTotal = live.reduce((s, r) => s + (r.total ?? 0), 0);
+  const anyFilter = Boolean(q || party || rep || delivery || from || to);
+  const filterCols = 1 + (partyOptions.length ? 1 : 0) + (hasRep ? 1 : 0) + (isInvoices ? 1 : 0) + 3; // search, party, rep, delivery, from, to, sort
 
+  // Invoices: how many are in each delivery state (live invoices within the other filters).
+  const deliveryCounts = new Map<InvoiceDelivery, number>();
+  if (isInvoices) for (const r of matchedBeforeDelivery(all, { needle, party, rep, from, to })) if (r.status === "submitted" && r.delivery) deliveryCounts.set(r.delivery.state, (deliveryCounts.get(r.delivery.state) ?? 0) + 1);
+  const notDelivered = deliveryCounts.get("not_delivered") ?? 0;
 
   return (
     <>
@@ -105,51 +185,165 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
 
       {all.length > 0 && (
         <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <Summary label={`All ${meta.plural.toLowerCase()}`} value={String(all.length)} />
+          <Summary
+            label={anyFilter ? "Matching documents" : `All ${meta.plural.toLowerCase()}`}
+            value={String(matched.length)}
+            hint={showMoney ? `${fmtMoney(liveTotal)} confirmed` : anyFilter ? `of ${all.length} in total` : undefined}
+            href={href({ status: null })}
+            active={!status}
+          />
           {prog && (
             <Summary
               label={`Pending ${prog.verb}`}
               value={fmtMoney(pendingValue)}
               hint={`${pendingDocs.length} document${pendingDocs.length === 1 ? "" : "s"}`}
               tone={pendingDocs.length ? "amber" : undefined}
+              href={href({ sort: "pending", status: null })}
             />
           )}
-          {showOpen && <Summary label="Still to be paid" value={fmtMoney(openValue)} tone={openValue > 0 ? "amber" : undefined} />}
+          {showOpen && (
+            <Summary
+              label="Still to be paid"
+              value={fmtMoney(openValue)}
+              tone={openValue > 0 ? "amber" : undefined}
+              href={href({ sort: "open", status: null })}
+            />
+          )}
           {showOpen && (
             <Summary
               label="Overdue"
               value={fmtMoney(overdue.reduce((s, r) => s + (r.open ?? 0), 0))}
               hint={`${overdue.length} document${overdue.length === 1 ? "" : "s"}`}
               tone={overdue.length ? "red" : undefined}
+              href={tabs.has("Overdue") ? href({ status: status === "Overdue" ? null : "Overdue" }) : undefined}
+              active={status === "Overdue"}
             />
           )}
-          {drafts > 0 && <Summary label="Drafts (not submitted)" value={String(drafts)} hint="No effect until submitted" />}
+          {isInvoices && (
+            <Summary
+              label="Not delivered yet"
+              value={String(notDelivered)}
+              hint={notDelivered ? "Assign them to a delivery man" : "All invoices are delivered"}
+              tone={notDelivered ? "amber" : undefined}
+              href={href({ delivery: delivery === "not_delivered" ? null : "not_delivered", status: null })}
+              active={delivery === "not_delivered"}
+            />
+          )}
+          {drafts > 0 && (
+            <Summary
+              label="Drafts (not submitted)"
+              value={String(drafts)}
+              hint="No effect until submitted"
+              href={href({ status: status === "Draft" ? null : "Draft" })}
+              active={status === "Draft"}
+            />
+          )}
         </div>
       )}
 
       <Card>
         {all.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-3 py-2.5">
-            <nav className="flex flex-wrap gap-1.5">
-              <TabLink href={href(kind, undefined, q)} active={!status} label="All" count={all.length} />
-              {[...tabs].map(([label, t]) => (
-                <TabLink key={label} href={href(kind, label, q)} active={status === label} label={label} count={t.count} />
-              ))}
-            </nav>
-            <form method="get" className="flex items-center gap-2">
+          <>
+            {/* ───── Search + filters ───── */}
+            <form
+              method="get"
+              action={docHref(kind)}
+              className="grid gap-3 border-b border-slate-200 p-3 text-sm sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-[minmax(200px,2fr)_repeat(var(--cols),minmax(130px,1fr))_auto]"
+              style={{ "--cols": filterCols - 1 } as React.CSSProperties}
+            >
               {status && <input type="hidden" name="status" value={status} />}
-              <input
-                type="search"
-                name="q"
-                defaultValue={q}
-                placeholder={`Search no., ${partyLabel.toLowerCase()}${extraLabel ? `, ${extraLabel.toLowerCase()}` : ""}…`}
-                className="w-64 max-w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
-              />
-              <button className="btn" type="submit">
-                Search
-              </button>
+              <label className="grid gap-1">
+                <span className="text-xs text-slate-500">Search</span>
+                <input
+                  type="search"
+                  name="q"
+                  defaultValue={q}
+                  placeholder={`No., ${partyLabel.toLowerCase()}${extraLabel ? `, ${extraLabel.toLowerCase()}` : ""}…`}
+                  className="input py-1.5"
+                />
+              </label>
+              {partyOptions.length > 0 && (
+                <label className="grid gap-1">
+                  <span className="text-xs text-slate-500">{partyLabel}</span>
+                  <select name="party" defaultValue={party} className="input py-1.5">
+                    <option value="">All</option>
+                    {partyOptions.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {hasRep && (
+                <label className="grid gap-1">
+                  <span className="text-xs text-slate-500">Salesperson</span>
+                  <select name="rep" defaultValue={rep} className="input py-1.5">
+                    <option value="">All</option>
+                    {opts.salespersons.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                    <option value="none">— None —</option>
+                  </select>
+                </label>
+              )}
+              {isInvoices && (
+                <label className="grid gap-1">
+                  <span className="text-xs text-slate-500">Delivery status</span>
+                  <select name="delivery" defaultValue={delivery} className="input py-1.5">
+                    <option value="">All</option>
+                    {(Object.keys(INVOICE_DELIVERY) as InvoiceDelivery[]).map((k) => (
+                      <option key={k} value={k}>
+                        {INVOICE_DELIVERY[k].label} ({deliveryCounts.get(k) ?? 0})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <label className="grid gap-1">
+                <span className="text-xs text-slate-500">From</span>
+                <input type="date" name="from" defaultValue={from} className="input py-1.5" />
+              </label>
+              <label className="grid gap-1">
+                <span className="text-xs text-slate-500">To</span>
+                <input type="date" name="to" defaultValue={to} className="input py-1.5" />
+              </label>
+              <label className="grid gap-1">
+                <span className="text-xs text-slate-500">Sort by</span>
+                <select name="sort" defaultValue={sort} className="input py-1.5">
+                  {Object.entries(SORTS).map(([k, x]) => (
+                    <option key={k} value={k}>
+                      {x.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div className="flex items-end gap-2">
+                <button className="btn" type="submit">
+                  Apply
+                </button>
+                {(anyFilter || status || sort !== "new") && (
+                  <Link className="pb-2 text-sky-700 hover:underline" href={docHref(kind)}>
+                    Clear
+                  </Link>
+                )}
+              </div>
             </form>
-          </div>
+
+            {/* Status tabs */}
+            <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-100 px-3 py-2">
+              <span className="mr-1 text-xs text-slate-500">{isInvoices ? "Payment status:" : "Status:"}</span>
+              <TabLink href={href({ status: null })} active={!status} label="All" count={matched.length} />
+              {[...tabs].map(([label, t]) => (
+                <TabLink key={label} href={href({ status: label })} active={status === label} label={label} count={t.count} />
+              ))}
+              <span className="ml-auto text-xs text-slate-500">
+                {rows.length ? `Showing ${(pg.page - 1) * pg.size + 1}–${Math.min(pg.page * pg.size, rows.length)} of ${rows.length}` : "Nothing to show"}
+              </span>
+            </div>
+          </>
         )}
 
         {all.length === 0 ? (
@@ -173,12 +367,13 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
                   {prog && <th>{prog.col}</th>}
                   {showMoney && <th className="num">Amount</th>}
                   {showOpen && <th className="num">Open</th>}
-                  <th>Status</th>
+                  <th>{isInvoices ? "Payment status" : "Status"}</th>
+                  {isInvoices && <th>Delivery</th>}
                   <th className="num">Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {rows.map((r) => {
+                {pg.rows.map((r) => {
                   const action = nextAction(kind, r);
                   const pct = r.totalQty ? Math.min(100, Math.round(((r.doneQty ?? 0) / r.totalQty) * 100)) : 0;
                   return (
@@ -189,12 +384,22 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
                         </Link>
                       </td>
                       <td className="whitespace-nowrap text-slate-600">
-                        {r.date}
+                        {fmtDate(r.date)}
                         {r.dueDate && r.status === "submitted" && (r.open ?? 0) > 0 && (
-                          <div className="text-xs text-slate-400">due {r.dueDate}</div>
+                          <div className={`text-xs ${r.badge.label === "Overdue" ? "text-red-600" : "text-slate-400"}`}>due {fmtDate(r.dueDate)}</div>
                         )}
                       </td>
-                      <td className="font-medium text-slate-900">{r.party}</td>
+                      <td className="font-medium text-slate-900">
+                        {meta.party === "customer" ? (
+                          <CustomerLink id={r.partyId} name={r.party} />
+                        ) : partyOptions.length && r.partyId !== null ? (
+                          <Link className="hover:text-sky-700 hover:underline" href={href({ party: r.partyId })} title={`Only ${r.party}`}>
+                            {r.party}
+                          </Link>
+                        ) : (
+                          r.party
+                        )}
+                      </td>
                       {extraLabel && <td className="text-slate-500 capitalize">{r.extra ?? ""}</td>}
                       {prog && (
                         <td className="min-w-32">
@@ -203,10 +408,7 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
                           ) : (
                             <div className="flex items-center gap-2">
                               <div className="h-1.5 w-20 overflow-hidden rounded-full bg-slate-200">
-                                <div
-                                  className={`h-full rounded-full ${pct >= 100 ? "bg-emerald-500" : "bg-sky-500"}`}
-                                  style={{ width: `${pct}%` }}
-                                />
+                                <div className={`h-full rounded-full ${pct >= 100 ? "bg-emerald-500" : "bg-sky-500"}`} style={{ width: `${pct}%` }} />
                               </div>
                               <span className="text-xs tabular-nums text-slate-500">{pct}%</span>
                             </div>
@@ -216,9 +418,7 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
                           )}
                         </td>
                       )}
-                      {showMoney && (
-                        <td className="num whitespace-nowrap font-medium">{r.total === null ? "" : <Money v={r.total} />}</td>
-                      )}
+                      {showMoney && <td className="num whitespace-nowrap font-medium">{r.total === null ? "" : <Money v={r.total} />}</td>}
                       {showOpen && (
                         <td className={`num whitespace-nowrap ${r.badge.label === "Overdue" ? "text-red-700" : ""}`}>
                           {r.open ? <Money v={r.open} /> : <span className="text-slate-300">—</span>}
@@ -227,10 +427,29 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
                       <td>
                         <Badge {...r.badge} />
                       </td>
+                      {isInvoices && (
+                        <td className="whitespace-nowrap">
+                          {r.status === "submitted" && r.delivery ? (
+                            <>
+                              <Badge {...INVOICE_DELIVERY[r.delivery.state]} />
+                              {r.delivery.man && <div className="mt-0.5 text-xs text-slate-500">with {r.delivery.man}</div>}
+                              {r.toReceive > 0 && (
+                                <div className="mt-1">
+                                  <Badge label={`${r.collectedBy ?? "Delivery man"} collected ${fmtMoney(r.toReceive)}`} tone="blue" />
+                                </div>
+                              )}
+                            </>
+                          ) : (
+                            <span className="text-slate-300">—</span>
+                          )}
+                        </td>
+                      )}
                       <td className="num whitespace-nowrap">
                         <span className="inline-flex items-center justify-end gap-2">
                           <QuickViewButton kind={kind} id={r.id} files={r.files} />
-                          {action ? (
+                          {isInvoices && r.status === "submitted" && r.delivery?.state === "not_delivered" ? (
+                            <AssignDelivery invoiceId={r.id} no={r.no} customer={r.party} men={men} />
+                          ) : action ? (
                             <Link
                               href={`${docHref(action.kind)}/new?from=${r.id}`}
                               className="inline-flex items-center rounded-md border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-700 hover:bg-sky-100"
@@ -249,39 +468,30 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
                   );
                 })}
               </tbody>
+              {showMoney && (
+                <tfoot>
+                  <tr className="font-semibold">
+                    <td colSpan={3 + (extraLabel ? 1 : 0) + (prog ? 1 : 0)}>
+                      Total of {rows.length} document{rows.length === 1 ? "" : "s"}
+                      <span className="ml-1 text-xs font-normal text-slate-500">(cancelled not counted)</span>
+                    </td>
+                    <td className="num whitespace-nowrap">
+                      <Money v={rows.filter((r) => r.status !== "cancelled").reduce((s, r) => s + (r.total ?? 0), 0)} />
+                    </td>
+                    {showOpen && (
+                      <td className="num whitespace-nowrap">
+                        <Money v={rows.filter((r) => r.status === "submitted").reduce((s, r) => s + Math.max(0, r.open ?? 0), 0)} />
+                      </td>
+                    )}
+                    <td colSpan={isInvoices ? 3 : 2}></td>
+                  </tr>
+                </tfoot>
+              )}
             </table>
           </div>
         )}
+        <Pager page={pg.page} pages={pg.pages} total={pg.total} size={pg.size} href={(p) => href({ page: p })} />
       </Card>
     </>
-  );
-}
-
-const SUMMARY_TONE = {
-  amber: "text-amber-700",
-  red: "text-red-700",
-} as const;
-
-function Summary({ label, value, hint, tone }: { label: string; value: string; hint?: string; tone?: keyof typeof SUMMARY_TONE }) {
-  return (
-    <div className="rounded-lg border border-slate-200 bg-white px-4 py-3">
-      <div className="text-xs font-medium uppercase tracking-wide text-slate-500">{label}</div>
-      <div className={`mt-1 text-lg font-semibold tabular-nums ${tone ? SUMMARY_TONE[tone] : "text-slate-900"}`}>{value}</div>
-      {hint && <div className="text-xs text-slate-500">{hint}</div>}
-    </div>
-  );
-}
-
-function TabLink({ href, active, label, count }: { href: string; active: boolean; label: string; count: number }) {
-  return (
-    <Link
-      href={href}
-      className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium ${
-        active ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-      }`}
-    >
-      {label}
-      <span className={`rounded-full px-1.5 tabular-nums ${active ? "bg-white/20" : "bg-white text-slate-500"}`}>{count}</span>
-    </Link>
   );
 }

@@ -12,7 +12,8 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx scripts/migrate.mts",
     "db:migrate:test": "tsx scripts/migrate.mts --test",
-    "db:seed": "tsx scripts/seed.mts",
+    "db:seed": "tsx --conditions=react-server scripts/seed.mts",
+    "db:create-admin": "tsx --conditions=react-server scripts/create-admin.mts",
     "db:up": "docker compose up -d"
   },
   "dependencies": {

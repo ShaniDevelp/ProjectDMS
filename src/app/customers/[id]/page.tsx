@@ -1,10 +1,9 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { Card, Empty, Field, Money, PageHeader } from "@/components/ui";
-import { DOC_META, docHref, fmtMoney, isDocKind } from "@/lib/docs-meta";
+import { Card, Field, Money, PageHeader } from "@/components/ui";
+import { fmtMoney } from "@/lib/docs-meta";
 import { customerStatement } from "@/server/queries";
 
-const n = (v: unknown) => Number(v ?? 0);
 
 export default async function CustomerPage({ params }: PageProps<"/customers/[id]">) {
   const { id } = await params;
@@ -27,8 +26,11 @@ export default async function CustomerPage({ params }: PageProps<"/customers/[id
             <Link className="btn-primary" href="/docs/sales_order/new">
               + Order
             </Link>
-            <Link className="btn" href="/docs/receipt/new">
+            <Link className="btn" href={`/docs/receipt/new?customer=${c.id}`}>
               + Receipt
+            </Link>
+            <Link className="btn" href={`/customers/${c.id}/ledger`}>
+              Credit ledger
             </Link>
             <Link className="btn" href={`/masters/customers?edit=${c.id}`}>
               Edit
@@ -38,6 +40,7 @@ export default async function CustomerPage({ params }: PageProps<"/customers/[id
       />
       <Card className="mb-4">
         <div className="grid gap-4 p-4 sm:grid-cols-3 lg:grid-cols-5">
+          <Field label="Type">{String(c.customer_type ?? "—")}</Field>
           <Field label="Owner">{String(c.owner_name ?? "—")}</Field>
           <Field label="Phone">{String(c.phone ?? "—")}</Field>
           <Field label="Area">{String(c.territory ?? "—")}</Field>
@@ -64,49 +67,18 @@ export default async function CustomerPage({ params }: PageProps<"/customers/[id
           </Field>
         </div>
       </Card>
-      <Card title="Statement (khata)">
-        {st.entries.length === 0 ? (
-          <Empty>No transactions yet.</Empty>
-        ) : (
-          <table className="tbl">
-            <thead>
-              <tr>
-                <th>Date</th>
-                <th>Document</th>
-                <th className="num">Debit (bill)</th>
-                <th className="num">Credit (paid / return)</th>
-                <th className="num">Balance</th>
-              </tr>
-            </thead>
-            <tbody>
-              {st.entries.map((e) => {
-                const vt = String(e.voucher_type);
-                const amt = n(e.amount);
-                return (
-                  <tr key={String(e.id)} className={e.reverses_id ? "text-slate-400" : ""}>
-                    <td>{String(e.date)}</td>
-                    <td>
-                      {isDocKind(vt) ? (
-                        <Link className="text-sky-700 hover:underline" href={docHref(vt, n(e.voucher_id))}>
-                          {DOC_META[vt].title} {String(e.voucher_no ?? "")}
-                        </Link>
-                      ) : (
-                        vt
-                      )}
-                      {e.reverses_id ? <span className="ml-1 text-xs">(cancelled)</span> : null}
-                    </td>
-                    <td className="num">{amt > 0 ? <Money v={amt} /> : ""}</td>
-                    <td className="num">{amt < 0 ? <Money v={-amt} /> : ""}</td>
-                    <td className="num font-medium">
-                      <Money v={n(e.running)} />
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        )}
-      </Card>
+      <Link
+        href={`/customers/${c.id}/ledger`}
+        className="flex items-center justify-between gap-4 rounded-lg border border-sky-200 bg-sky-50 px-5 py-4 hover:bg-sky-100"
+      >
+        <div>
+          <div className="font-semibold text-sky-900">Credit ledger (khata)</div>
+          <div className="text-sm text-sky-800/80">
+            Every bill, payment and return with running balance, unpaid bills and how late they are. {st.entries.length} entr{st.entries.length === 1 ? "y" : "ies"} so far.
+          </div>
+        </div>
+        <span className="text-sm font-medium text-sky-700">Open →</span>
+      </Link>
     </>
   );
 }

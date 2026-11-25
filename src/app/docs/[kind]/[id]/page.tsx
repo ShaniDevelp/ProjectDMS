@@ -1,11 +1,15 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { AssignDelivery } from "@/components/AssignDelivery";
 import { DocAttachments } from "@/components/Attachments";
+import { requireAdmin } from "@/server/auth/dal";
+import { deliveryMen } from "@/server/delivery";
 import { DocActions, type NextStep } from "@/components/DocActions";
-import { Badge, Card, Field, Money, PageHeader } from "@/components/ui";
+import { Badge, Card, CustomerLink, Field, Money, PageHeader } from "@/components/ui";
 import { DOC_META, docHref, fmtMoney, fmtQty, type DocKind } from "@/lib/docs-meta";
 import { listAttachments } from "@/server/attachments";
-import { getDoc } from "@/server/queries";
+import { InvoicePrint, type InvoicePrintData } from "@/components/InvoicePrint";
+import { customerContact, getDoc } from "@/server/queries";
 
 const n = (v: unknown) => Number(v ?? 0);
 
@@ -22,7 +26,8 @@ function nextSteps(kind: DocKind, head: Record<string, unknown>, lines: Record<s
       return !head.closed && lines.some((l) => n(l.invoiced_qty) < n(l.qty)) ? [{ kind: "sales_invoice", label: "Create Invoice (deliver)" }] : [];
     case "sales_invoice": {
       const steps: NextStep[] = [];
-      if (open > 0) steps.push({ kind: "receipt", label: "Receive payment" });
+      // Payment is taken by the delivery man on delivery; the office only receives it once delivered.
+      if (open > 0 && head.delivered) steps.push({ kind: "receipt", label: "Receive payment" });
       if (lines.some((l) => n(l.returned_qty) < n(l.qty))) steps.push({ kind: "sales_return", label: "Create Return" });
       return steps;
     }
@@ -35,7 +40,12 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
   const { kind, id } = await params;
   if (!(kind in DOC_META)) notFound();
   const k = kind as DocKind;
-  const [doc, files] = await Promise.all([getDoc(k, Number(id)), listAttachments(k, Number(id))]);
+  const admin = await requireAdmin();
+  const [doc, files, men] = await Promise.all([
+    getDoc(k, Number(id)),
+    listAttachments(k, Number(id)),
+    k === "sales_invoice" ? deliveryMen(admin.distributorId) : Promise.resolve([]),
+  ]);
   if (!doc) notFound();
   const { head, lines, related, allocations } = doc;
   const meta = DOC_META[k];
@@ -55,9 +65,37 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
   const showPending = Boolean(pendLabel) && head.status !== "cancelled" && !head.closed;
   const hasBatchCol = k === "grn" || k === "sales_invoice" || k === "stock_transfer" || k === "stock_adjustment";
   const totalAmount = lines.reduce((s, l) => s + n(l.amount), 0);
+  // Supplier scheme: free pieces on PO / GRN lines.
+  const hasFreeCol = (k === "purchase_order" || k === "grn") && lines.some((l) => n(l.free_qty) > 0);
+  const totalFree = lines.reduce((s, l) => s + n(l.free_qty), 0);
+
+  // The paper copy of an invoice (shown only when printing; the rest of the page is hidden then).
+  let print: InvoicePrintData | null = null;
+  if (k === "sales_invoice") {
+    const contact = await customerContact(Number(head.party_id));
+    const so = related.find((r) => r.kind === "sales_order");
+    print = {
+      business: admin.distributorName,
+      no: String(head.no),
+      date: String(head.date),
+      dueDate: head.due_date ? String(head.due_date) : null,
+      status: String(head.status),
+      paymentLabel: String(head.badge?.label ?? ""),
+      customer: contact ?? { name: String(head.party), owner: null, phone: null, address: null },
+      salesperson: head.extra ? String(head.extra) : null,
+      orderNo: so ? String(so.no) : null,
+      lines: lines.map((l) => ({ item: String(l.item_name), code: String(l.item_code), ppc: n(l.pcs_per_carton) || 1, qty: n(l.qty), rate: n(l.rate), amount: n(l.amount) })),
+      total: n(head.total),
+      paid: Math.max(0, n(head.total) - n(head.open)),
+      due: n(head.open),
+      remarks: head.remarks ? String(head.remarks) : null,
+    };
+  }
 
   return (
     <>
+      {print && <InvoicePrint d={print} />}
+      <div className={print ? "print:hidden" : undefined}>
       <PageHeader
         title={
           <span className="flex items-center gap-3">
@@ -77,6 +115,11 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
             status={head.status}
             closed={Boolean(head.closed)}
             next={nextSteps(k, head, lines)}
+            assign={
+              k === "sales_invoice" && head.status === "submitted" && !head.delivered && !head.del_status ? (
+                <AssignDelivery invoiceId={head.id} no={head.no} customer={String(head.party)} men={men} />
+              ) : null
+            }
             printable={k === "sales_invoice" || k === "purchase_order"}
           />
         }
@@ -89,7 +132,8 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
             <Money v={n(head.total)} />
           </div>
           <div className="mt-0.5 text-sm text-slate-600">
-            {k === "supplier_payment" ? "Paid to" : "Received from"} <b className="text-slate-800">{String(head.party)}</b> by{" "}
+            {k === "supplier_payment" ? "Paid to" : "Received from"}{" "}
+            <b className="text-slate-800">{meta.party === "customer" ? <CustomerLink id={head.party_id as number} name={String(head.party)} /> : String(head.party)}</b> by{" "}
             <b className="capitalize text-slate-800">{String(head.extra ?? "")}</b> on <b className="text-slate-800">{String(head.date)}</b>
             {head.reference ? (
               <>
@@ -104,10 +148,39 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
       <Card className="mb-4">
         <div className="grid gap-4 p-4 sm:grid-cols-3 lg:grid-cols-6">
           <Field label="Date">{String(head.date)}</Field>
-          {head.party ? <Field label={meta.party === "supplier" ? "Supplier" : meta.party === "customer" ? "Customer" : "Warehouse"}>{String(head.party)}</Field> : null}
+          {head.party ? (
+            <Field label={meta.party === "supplier" ? "Supplier" : meta.party === "customer" ? "Customer" : "Warehouse"}>
+              {meta.party === "customer" ? (
+                <>
+                  <CustomerLink id={head.party_id as number} name={String(head.party)} />
+                  <Link className="mt-0.5 block text-xs font-normal text-slate-500 hover:text-sky-700 hover:underline" href={`/customers/${String(head.party_id)}/ledger`}>
+                    View credit ledger →
+                  </Link>
+                </>
+              ) : (
+                String(head.party)
+              )}
+            </Field>
+          ) : null}
           {head.due_date ? <Field label="Due date">{String(head.due_date)}</Field> : null}
           {head.total !== null && head.total !== undefined && <Field label={k === "receipt" || k === "supplier_payment" ? "Amount" : "Total"}><Money v={n(head.total)} /></Field>}
           {head.open !== undefined && <Field label="Still to pay"><Money v={n(head.open)} /></Field>}
+          {k === "sales_invoice" && n(head.to_receive) > 0 && (
+            <Field label="Collected by delivery man">
+              <span className="text-sky-700">
+                <Money v={n(head.to_receive)} />
+              </span>{" "}
+              <span className="text-xs font-normal text-slate-500">{String(head.col_man ?? "")} · not received yet</span>
+            </Field>
+          )}
+          {n(head.paid_now) > 0 && (
+            <Field label="Paid on delivery">
+              <span className="text-emerald-700">
+                <Money v={n(head.paid_now)} />
+              </span>{" "}
+              <span className="text-xs font-normal capitalize text-slate-500">{String(head.paid_method ?? "cash")}</span>
+            </Field>
+          )}
           {k === "sales_invoice" && head.status === "submitted" && (
             <Field label="Margin">
               {fmtMoney(n(head.total) - n(head.cost))}{" "}
@@ -131,6 +204,7 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
                   <th className="w-10">#</th>
                   <th>Item</th>
                   <th className="num">Qty</th>
+                  {hasFreeCol && <th className="num">Free 🎁</th>}
                   {k === "grn" && <th className="num">Rejected</th>}
                   {prog && <th className="num">{prog[1]}</th>}
                   {showPending && <th className="num">{pendLabel}</th>}
@@ -161,6 +235,25 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
                         <div className="font-medium">{fmtQty(qty, ppc)}</div>
                         {ppc > 1 && qty >= ppc && <div className="text-xs text-slate-500">{qty} pcs</div>}
                       </td>
+                      {hasFreeCol && (
+                        <td className="num whitespace-nowrap">
+                          {n(l.free_qty) ? (
+                            <>
+                              <div className="font-medium text-emerald-700">{fmtQty(n(l.free_qty), ppc)}</div>
+                              {k === "purchase_order" && (
+                                <div className="text-xs text-slate-500">received {fmtQty(n(l.free_received), ppc)}</div>
+                              )}
+                              {k === "grn" && qty > 0 && (
+                                <div className="text-xs text-slate-500" title="Paid amount spread over paid + free pieces">
+                                  cost {fmtMoney(n(l.amount) / (qty + n(l.free_qty)))}/pc
+                                </div>
+                              )}
+                            </>
+                          ) : (
+                            <span className="text-slate-300">—</span>
+                          )}
+                        </td>
+                      )}
                       {k === "grn" && <td className="num whitespace-nowrap">{n(l.rejected_qty) ? fmtQty(n(l.rejected_qty), ppc) : <span className="text-slate-300">—</span>}</td>}
                       {prog && (
                         <td className="num whitespace-nowrap">
@@ -198,6 +291,7 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
                     <td
                       colSpan={
                         3 +
+                        (hasFreeCol ? 1 : 0) +
                         (k === "grn" ? 1 : 0) +
                         (prog ? 1 : 0) +
                         (showPending ? 1 : 0) +
@@ -208,6 +302,7 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
                       className="text-right text-slate-600"
                     >
                       Total ({lines.length} {lines.length === 1 ? "item" : "items"})
+                      {totalFree > 0 && <span className="ml-2 text-emerald-700">· {totalFree} pcs free (not charged)</span>}
                     </td>
                     <td className="num whitespace-nowrap">{fmtMoney(totalAmount)}</td>
                   </tr>
@@ -288,6 +383,7 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
           </ul>
         </Card>
       )}
+      </div>
     </>
   );
 }

@@ -1,4 +1,4 @@
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import { customers, items, salespersons, suppliers, territories, warehouses } from "@/db/schema";
@@ -79,11 +79,14 @@ export async function saveSalesperson(input: unknown, id?: number) {
   return (await db.insert(salespersons).values(v).returning())[0];
 }
 
+const required = (label: string) => z.string({ error: `${label} is required` }).trim().min(1, `${label} is required`);
+
 export const customerInput = z.object({
-  name: z.string().trim().min(1),
-  ownerName: optText,
-  phone: optText,
-  address: optText,
+  name: required("Shop name"),
+  customerType: required("Customer type"),
+  ownerName: required("Owner name"),
+  phone: required("Phone").refine((v) => (v.match(/\d/g) ?? []).length >= 7, "Phone number looks too short"),
+  address: required("Address"),
   territoryId: optId,
   salespersonId: optId,
   /** Empty = unlimited. */
@@ -97,7 +100,17 @@ export const customerInput = z.object({
 
 export async function saveCustomer(input: unknown, id?: number) {
   const v = customerInput.parse(input);
-  const row = { ...v, creditLimit: v.creditLimit === null ? null : m(v.creditLimit) };
+  // Reuse the existing spelling of a type ("cash & carry" → "Cash & Carry") so lists group cleanly.
+  let customerType = v.customerType?.trim().replace(/\s+/g, " ") || null;
+  if (customerType) {
+    const [same] = await db
+      .selectDistinct({ t: customers.customerType })
+      .from(customers)
+      .where(sql`lower(${customers.customerType}) = lower(${customerType})`)
+      .limit(1);
+    if (same?.t) customerType = same.t;
+  }
+  const row = { ...v, customerType, creditLimit: v.creditLimit === null ? null : m(v.creditLimit) };
   if (id) return (await db.update(customers).set(row).where(eq(customers.id, id)).returning())[0];
   return (await db.insert(customers).values(row).returning())[0];
 }

@@ -172,6 +172,10 @@ export async function submitStockAdjustment(id: number) {
       if (line.qtyChange > 0) {
         let batchId: number | null = null;
         if (batched) {
+          if (!line.batchId) {
+            const [it] = await tx.select({ name: items.name }).from(items).where(eq(items.id, line.itemId));
+            assert(!!line.batchNo?.trim() && !!line.expiryDate, `${it?.name ?? "Item"} is batch tracked: enter its batch no. and expiry date`);
+          }
           batchId = line.batchId ?? (await ensureBatch(tx, line.itemId, line.batchNo ?? "", line.expiryDate));
           await tx.update(adjustmentLines).set({ batchId }).where(eq(adjustmentLines.id, line.id));
         }

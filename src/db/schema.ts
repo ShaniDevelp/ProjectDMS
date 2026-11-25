@@ -14,6 +14,7 @@ import {
   index,
   customType,
 } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 
 const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => "bytea" });
 
@@ -22,10 +23,95 @@ const money = (name: string) => numeric(name, { precision: 14, scale: 2 });
 const rate = (name: string) => numeric(name, { precision: 14, scale: 4 });
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
 
+// ───────────────────────── tenancy & auth ─────────────────────────
+// distributors/users/sessions/user_tokens/rate_limits are NOT row-level-secured: they are read
+// before the tenant is known (login, invite links) or are the tenant itself.
+
+/** A distributor = one tenant. Every table below with a `distributor_id` belongs to exactly one. */
+export const distributors = pgTable("distributors", {
+  id: serial("id").primaryKey(),
+  name: text("name").notNull(),
+  active: boolean("active").notNull().default(true),
+  createdAt: createdAt(),
+});
+
+export const USER_ROLES = ["admin", "salesperson", "delivery"] as const;
+export type UserRole = (typeof USER_ROLES)[number];
+
+export const users = pgTable(
+  "users",
+  {
+    id: serial("id").primaryKey(),
+    distributorId: integer("distributor_id").notNull().references(() => distributors.id),
+    name: text("name").notNull(),
+    /** Stored lowercased. One email = one login across the whole platform. */
+    email: text("email").notNull(),
+    role: text("role", { enum: USER_ROLES }).notNull(),
+    /** invited = no password yet (waiting for the invite link to be used). */
+    status: text("status", { enum: ["invited", "active", "disabled"] }).notNull().default("invited"),
+    passwordHash: text("password_hash"),
+    /** Optional link from a login to a row of the salespersons master. */
+    salespersonId: integer("salesperson_id").references(() => salespersons.id, { onDelete: "set null" }),
+    failedLogins: integer("failed_logins").notNull().default(0),
+    lockedUntil: timestamp("locked_until", { withTimezone: true }),
+    lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("users_email_uq").on(t.email), index("users_distributor_idx").on(t.distributorId)],
+);
+
+export const sessions = pgTable(
+  "sessions",
+  {
+    id: serial("id").primaryKey(),
+    userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    /** sha256 of the cookie token; the token itself is never stored. */
+    tokenHash: text("token_hash").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    userAgent: text("user_agent"),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("sessions_token_uq").on(t.tokenHash), index("sessions_user_idx").on(t.userId)],
+);
+
+/** One-time links: `invite` (set first password) and `reset` (set a new one). Only the hash is stored. */
+export const userTokens = pgTable(
+  "user_tokens",
+  {
+    id: serial("id").primaryKey(),
+    userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: ["invite", "reset"] }).notNull(),
+    tokenHash: text("token_hash").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+    createdBy: integer("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("user_tokens_hash_uq").on(t.tokenHash), index("user_tokens_user_idx").on(t.userId)],
+);
+
+/** Fixed-window counters for login / sign-up throttling. */
+export const rateLimits = pgTable("rate_limits", {
+  key: text("key").primaryKey(),
+  count: integer("count").notNull().default(0),
+  resetAt: timestamp("reset_at", { withTimezone: true }).notNull(),
+});
+
+/**
+ * Tenant column. The DB fills it from the connection's `app.distributor_id` (set from the session
+ * when a connection is checked out, see src/db/index.ts); row-level security hides all other tenants.
+ */
+const tenantId = () =>
+  integer("distributor_id")
+    .notNull()
+    .references(() => distributors.id)
+    .default(sql`nullif(current_setting('app.distributor_id', true), '')::int`);
+
 /** Shared columns for every submittable document. */
 const docCols = () => ({
   id: serial("id").primaryKey(),
-  no: text("no").notNull().unique(),
+  distributorId: tenantId(),
+  no: text("no").notNull(),
   status: text("status", { enum: ["draft", "submitted", "cancelled"] }).notNull().default("draft"),
   date: date("date", { mode: "string" }).notNull(),
   remarks: text("remarks"),
@@ -39,16 +125,18 @@ const docCols = () => ({
 export const docCounters = pgTable(
   "doc_counters",
   {
+    distributorId: tenantId(),
     series: text("series").notNull(),
     year: integer("year").notNull(),
     last: integer("last").notNull().default(0),
   },
-  (t) => [primaryKey({ columns: [t.series, t.year] })],
+  (t) => [primaryKey({ columns: [t.distributorId, t.series, t.year] })],
 );
 
 export const items = pgTable("items", {
+  distributorId: tenantId(),
   id: serial("id").primaryKey(),
-  code: text("code").notNull().unique(),
+  code: text("code").notNull(),
   name: text("name").notNull(),
   pcsPerCarton: integer("pcs_per_carton").notNull().default(1),
   hasBatch: boolean("has_batch").notNull().default(false),
@@ -58,11 +146,12 @@ export const items = pgTable("items", {
   reorderLevel: integer("reorder_level").notNull().default(0),
   active: boolean("active").notNull().default(true),
   createdAt: createdAt(),
-});
+}, (t) => [uniqueIndex("items_dist_code_uq").on(t.distributorId, t.code)]);
 
 export const batches = pgTable(
   "batches",
   {
+    distributorId: tenantId(),
     id: serial("id").primaryKey(),
     itemId: integer("item_id").notNull().references(() => items.id),
     batchNo: text("batch_no").notNull(),
@@ -73,36 +162,43 @@ export const batches = pgTable(
 );
 
 export const warehouses = pgTable("warehouses", {
+  distributorId: tenantId(),
   id: serial("id").primaryKey(),
-  name: text("name").notNull().unique(),
+  name: text("name").notNull(),
   kind: text("kind", { enum: ["godown", "van"] }).notNull().default("godown"),
   active: boolean("active").notNull().default(true),
-});
+}, (t) => [uniqueIndex("warehouses_dist_name_uq").on(t.distributorId, t.name)]);
 
 export const suppliers = pgTable("suppliers", {
+  distributorId: tenantId(),
   id: serial("id").primaryKey(),
-  name: text("name").notNull().unique(),
+  name: text("name").notNull(),
   phone: text("phone"),
   address: text("address"),
   createdAt: createdAt(),
-});
+}, (t) => [uniqueIndex("suppliers_dist_name_uq").on(t.distributorId, t.name)]);
 
 export const territories = pgTable("territories", {
+  distributorId: tenantId(),
   id: serial("id").primaryKey(),
-  name: text("name").notNull().unique(),
+  name: text("name").notNull(),
   parentId: integer("parent_id"),
-});
+}, (t) => [uniqueIndex("territories_dist_name_uq").on(t.distributorId, t.name)]);
 
 export const salespersons = pgTable("salespersons", {
+  distributorId: tenantId(),
   id: serial("id").primaryKey(),
-  name: text("name").notNull().unique(),
+  name: text("name").notNull(),
   phone: text("phone"),
   active: boolean("active").notNull().default(true),
-});
+}, (t) => [uniqueIndex("salespersons_dist_name_uq").on(t.distributorId, t.name)]);
 
 export const customers = pgTable("customers", {
+  distributorId: tenantId(),
   id: serial("id").primaryKey(),
-  name: text("name").notNull().unique(),
+  name: text("name").notNull(),
+  /** Free text, e.g. "Retail shop", "Cash & Carry", "Wholesaler". Suggestions come from existing values. */
+  customerType: text("customer_type"),
   ownerName: text("owner_name"),
   phone: text("phone"),
   address: text("address"),
@@ -116,7 +212,7 @@ export const customers = pgTable("customers", {
   creditOverride: boolean("credit_override").notNull().default(false),
   blocked: boolean("blocked").notNull().default(false),
   createdAt: createdAt(),
-});
+}, (t) => [uniqueIndex("customers_dist_name_uq").on(t.distributorId, t.name)]);
 
 // ───────────────────────── procurement ─────────────────────────
 
@@ -126,9 +222,10 @@ export const purchaseOrders = pgTable("purchase_orders", {
   warehouseId: integer("warehouse_id").notNull().references(() => warehouses.id),
   closed: boolean("closed").notNull().default(false),
   total: money("total").notNull().default("0"),
-});
+}, (t) => [uniqueIndex("purchase_orders_dist_no_uq").on(t.distributorId, t.no)]);
 
 export const poLines = pgTable("po_lines", {
+  distributorId: tenantId(),
   id: serial("id").primaryKey(),
   poId: integer("po_id").notNull().references(() => purchaseOrders.id, { onDelete: "cascade" }),
   itemId: integer("item_id").notNull().references(() => items.id),
@@ -137,6 +234,8 @@ export const poLines = pgTable("po_lines", {
   amount: money("amount").notNull(),
   /** SUM of submitted GRN line qty (accepted). */
   receivedQty: integer("received_qty").notNull().default(0),
+  /** Free pieces promised by the supplier's scheme (not charged). */
+  freeQty: integer("free_qty").notNull().default(0),
 });
 
 export const grns = pgTable("grns", {
@@ -146,15 +245,18 @@ export const grns = pgTable("grns", {
   warehouseId: integer("warehouse_id").notNull().references(() => warehouses.id),
   supplierRef: text("supplier_ref"),
   total: money("total").notNull().default("0"),
-});
+}, (t) => [uniqueIndex("grns_dist_no_uq").on(t.distributorId, t.no)]);
 
 export const grnLines = pgTable("grn_lines", {
+  distributorId: tenantId(),
   id: serial("id").primaryKey(),
   grnId: integer("grn_id").notNull().references(() => grns.id, { onDelete: "cascade" }),
   poLineId: integer("po_line_id").references(() => poLines.id),
   itemId: integer("item_id").notNull().references(() => items.id),
   qty: integer("qty").notNull(),
   rejectedQty: integer("rejected_qty").notNull().default(0),
+  /** Free pieces received under a supplier scheme: enter stock at zero cost, never billed. */
+  freeQty: integer("free_qty").notNull().default(0),
   rate: rate("rate").notNull(),
   amount: money("amount").notNull(),
   batchNo: text("batch_no"),
@@ -171,9 +273,10 @@ export const purchaseBills = pgTable("purchase_bills", {
   supplierBillNo: text("supplier_bill_no"),
   dueDate: date("due_date", { mode: "string" }),
   total: money("total").notNull().default("0"),
-});
+}, (t) => [uniqueIndex("purchase_bills_dist_no_uq").on(t.distributorId, t.no)]);
 
 export const billLines = pgTable("bill_lines", {
+  distributorId: tenantId(),
   id: serial("id").primaryKey(),
   billId: integer("bill_id").notNull().references(() => purchaseBills.id, { onDelete: "cascade" }),
   grnLineId: integer("grn_line_id").notNull().references(() => grnLines.id),
@@ -189,9 +292,10 @@ export const supplierPayments = pgTable("supplier_payments", {
   amount: money("amount").notNull(),
   method: text("method", { enum: ["cash", "bank", "cheque"] }).notNull().default("cash"),
   reference: text("reference"),
-});
+}, (t) => [uniqueIndex("supplier_payments_dist_no_uq").on(t.distributorId, t.no)]);
 
 export const supplierPaymentAllocations = pgTable("supplier_payment_allocations", {
+  distributorId: tenantId(),
   id: serial("id").primaryKey(),
   paymentId: integer("payment_id").notNull().references(() => supplierPayments.id, { onDelete: "cascade" }),
   billId: integer("bill_id").notNull().references(() => purchaseBills.id),
@@ -207,9 +311,10 @@ export const salesOrders = pgTable("sales_orders", {
   warehouseId: integer("warehouse_id").notNull().references(() => warehouses.id),
   closed: boolean("closed").notNull().default(false),
   total: money("total").notNull().default("0"),
-});
+}, (t) => [uniqueIndex("sales_orders_dist_no_uq").on(t.distributorId, t.no)]);
 
 export const soLines = pgTable("so_lines", {
+  distributorId: tenantId(),
   id: serial("id").primaryKey(),
   soId: integer("so_id").notNull().references(() => salesOrders.id, { onDelete: "cascade" }),
   itemId: integer("item_id").notNull().references(() => items.id),
@@ -230,9 +335,18 @@ export const salesInvoices = pgTable("sales_invoices", {
   total: money("total").notNull().default("0"),
   /** Cost of goods delivered (from stock ledger). */
   cost: money("cost").notNull().default("0"),
-});
+  /** Collected on delivery. On submit a Receipt is created for it; only the rest is sold on credit. */
+  paidNow: money("paid_now").notNull().default("0"),
+  paidMethod: text("paid_method", { enum: ["cash", "bank", "cheque"] }),
+  paidReference: text("paid_reference"),
+  /** The Receipt auto-created for `paidNow`; cancelled together with the invoice. */
+  paidReceiptId: integer("paid_receipt_id"),
+  /** When the goods reached the shop. null = invoiced but not delivered yet (shows up in Deliveries). */
+  deliveredAt: timestamp("delivered_at", { withTimezone: true }),
+}, (t) => [uniqueIndex("sales_invoices_dist_no_uq").on(t.distributorId, t.no)]);
 
 export const invoiceLines = pgTable("invoice_lines", {
+  distributorId: tenantId(),
   id: serial("id").primaryKey(),
   invoiceId: integer("invoice_id").notNull().references(() => salesInvoices.id, { onDelete: "cascade" }),
   soLineId: integer("so_line_id").references(() => soLines.id),
@@ -246,6 +360,7 @@ export const invoiceLines = pgTable("invoice_lines", {
 
 /** Which batches (FEFO) an invoice line was delivered from, and at what cost. */
 export const invoiceLineAllocations = pgTable("invoice_line_allocations", {
+  distributorId: tenantId(),
   id: serial("id").primaryKey(),
   invoiceLineId: integer("invoice_line_id").notNull().references(() => invoiceLines.id, { onDelete: "cascade" }),
   batchId: integer("batch_id").references(() => batches.id),
@@ -260,9 +375,10 @@ export const salesReturns = pgTable("sales_returns", {
   warehouseId: integer("warehouse_id").notNull().references(() => warehouses.id),
   reason: text("reason", { enum: ["unsold", "damaged", "expired", "wrong_item", "other"] }).notNull().default("unsold"),
   total: money("total").notNull().default("0"),
-});
+}, (t) => [uniqueIndex("sales_returns_dist_no_uq").on(t.distributorId, t.no)]);
 
 export const returnLines = pgTable("return_lines", {
+  distributorId: tenantId(),
   id: serial("id").primaryKey(),
   returnId: integer("return_id").notNull().references(() => salesReturns.id, { onDelete: "cascade" }),
   invoiceLineId: integer("invoice_line_id").notNull().references(() => invoiceLines.id),
@@ -281,9 +397,10 @@ export const receipts = pgTable("receipts", {
   amount: money("amount").notNull(),
   method: text("method", { enum: ["cash", "bank", "cheque"] }).notNull().default("cash"),
   reference: text("reference"),
-});
+}, (t) => [uniqueIndex("receipts_dist_no_uq").on(t.distributorId, t.no)]);
 
 export const receiptAllocations = pgTable("receipt_allocations", {
+  distributorId: tenantId(),
   id: serial("id").primaryKey(),
   receiptId: integer("receipt_id").notNull().references(() => receipts.id, { onDelete: "cascade" }),
   invoiceId: integer("invoice_id").notNull().references(() => salesInvoices.id),
@@ -296,9 +413,10 @@ export const stockTransfers = pgTable("stock_transfers", {
   ...docCols(),
   fromWarehouseId: integer("from_warehouse_id").notNull().references(() => warehouses.id),
   toWarehouseId: integer("to_warehouse_id").notNull().references(() => warehouses.id),
-});
+}, (t) => [uniqueIndex("stock_transfers_dist_no_uq").on(t.distributorId, t.no)]);
 
 export const transferLines = pgTable("transfer_lines", {
+  distributorId: tenantId(),
   id: serial("id").primaryKey(),
   transferId: integer("transfer_id").notNull().references(() => stockTransfers.id, { onDelete: "cascade" }),
   itemId: integer("item_id").notNull().references(() => items.id),
@@ -310,9 +428,10 @@ export const stockAdjustments = pgTable("stock_adjustments", {
   ...docCols(),
   warehouseId: integer("warehouse_id").notNull().references(() => warehouses.id),
   reason: text("reason", { enum: ["count", "damage", "expiry", "opening", "other"] }).notNull().default("count"),
-});
+}, (t) => [uniqueIndex("stock_adjustments_dist_no_uq").on(t.distributorId, t.no)]);
 
 export const adjustmentLines = pgTable("adjustment_lines", {
+  distributorId: tenantId(),
   id: serial("id").primaryKey(),
   adjustmentId: integer("adjustment_id").notNull().references(() => stockAdjustments.id, { onDelete: "cascade" }),
   itemId: integer("item_id").notNull().references(() => items.id),
@@ -330,6 +449,7 @@ export const adjustmentLines = pgTable("adjustment_lines", {
 export const stockLedger = pgTable(
   "stock_ledger",
   {
+    distributorId: tenantId(),
     id: bigserial("id", { mode: "number" }).primaryKey(),
     postedAt: timestamp("posted_at", { withTimezone: true }).notNull().defaultNow(),
     itemId: integer("item_id").notNull().references(() => items.id),
@@ -358,6 +478,7 @@ export const stockLedger = pgTable(
 export const stockBalances = pgTable(
   "stock_balances",
   {
+    distributorId: tenantId(),
     itemId: integer("item_id").notNull().references(() => items.id),
     warehouseId: integer("warehouse_id").notNull().references(() => warehouses.id),
     qty: integer("qty").notNull().default(0),
@@ -371,6 +492,7 @@ export const stockBalances = pgTable(
 export const batchBalances = pgTable(
   "batch_balances",
   {
+    distributorId: tenantId(),
     itemId: integer("item_id").notNull().references(() => items.id),
     warehouseId: integer("warehouse_id").notNull().references(() => warehouses.id),
     batchId: integer("batch_id").notNull().references(() => batches.id),
@@ -386,6 +508,7 @@ export const batchBalances = pgTable(
 export const partyLedger = pgTable(
   "party_ledger",
   {
+    distributorId: tenantId(),
     id: bigserial("id", { mode: "number" }).primaryKey(),
     postedAt: timestamp("posted_at", { withTimezone: true }).notNull().defaultNow(),
     date: date("date", { mode: "string" }).notNull(),
@@ -412,6 +535,7 @@ export const partyLedger = pgTable(
 export const attachments = pgTable(
   "attachments",
   {
+    distributorId: tenantId(),
     id: serial("id").primaryKey(),
     docKind: text("doc_kind").notNull(),
     docId: integer("doc_id").notNull(),
@@ -422,4 +546,111 @@ export const attachments = pgTable(
     createdAt: createdAt(),
   },
   (t) => [index("attachments_doc_idx").on(t.docKind, t.docId)],
+);
+
+// ───────────────────────── activity / notifications ─────────────────────────
+
+/**
+ * One row per action done in the system (saved, submitted, cancelled, deleted, setup changes, files).
+ * Feeds the bell + /notifications. `actor` is the user's name (only "Admin" until roles land).
+ */
+export const activityLog = pgTable(
+  "activity_log",
+  {
+    distributorId: tenantId(),
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+    actor: text("actor").notNull(),
+    action: text("action").notNull(),
+    /** A DocKind ("sales_invoice") or a MasterKind ("customers"). */
+    entityKind: text("entity_kind").notNull(),
+    entityId: integer("entity_id"),
+    /** Doc no or record name at the time (kept even after a delete). */
+    ref: text("ref"),
+    party: text("party"),
+    amount: money("amount"),
+    note: text("note"),
+    readAt: timestamp("read_at", { withTimezone: true }),
+  },
+  (t) => [index("activity_log_at_idx").on(t.at), index("activity_log_unread_idx").on(t.readAt)],
+);
+
+// ───────────────────────── deliveries ─────────────────────────
+
+export const DELIVERY_STATUS = ["assigned", "out", "delivered", "partial", "failed", "cancelled"] as const;
+export type DeliveryStatus = (typeof DELIVERY_STATUS)[number];
+
+/**
+ * One stop for a delivery man: a sales order handed to him to deliver. When he finishes it, the sales invoice
+ * (and the receipt for money collected) is created from the order, so the admin does not have to.
+ * assigned = given to him, out = he started his route, delivered = everything delivered,
+ * partial = some goods came back (they stay open on the order), failed = nothing delivered, cancelled = taken back.
+ */
+export const deliveries = pgTable(
+  "deliveries",
+  {
+    distributorId: tenantId(),
+    id: serial("id").primaryKey(),
+    /** order = a confirmed sales order he will invoice on delivery; invoice = an invoice already made that he now delivers. */
+    kind: text("kind", { enum: ["order", "invoice"] }).notNull().default("order"),
+    soId: integer("so_id").references(() => salesOrders.id),
+    customerId: integer("customer_id").notNull().references(() => customers.id),
+    /** order: stock leaves here when the invoice is made. invoice: goods he brings back go here. */
+    warehouseId: integer("warehouse_id").notNull().references(() => warehouses.id),
+    /** The delivery man's login (users.id). */
+    assignedTo: integer("assigned_to").notNull().references(() => users.id),
+    assignedBy: integer("assigned_by").references(() => users.id),
+    status: text("status", { enum: DELIVERY_STATUS }).notNull().default("assigned"),
+    invoiceId: integer("invoice_id").references(() => salesInvoices.id),
+    /** Cash / bank money he took at the shop. */
+    collected: money("collected").notNull().default("0"),
+    payMethod: text("pay_method"),
+    /** Cheque / transaction number he noted with the money. */
+    payReference: text("pay_reference"),
+    /** Why goods came back, or any remark from the delivery man. */
+    note: text("note"),
+    assignedAt: timestamp("assigned_at", { withTimezone: true }).notNull().defaultNow(),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    /** Set while a completion is being saved, so a double tap cannot create two invoices. */
+    finishingAt: timestamp("finishing_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("deliveries_man_idx").on(t.assignedTo, t.status),
+    // An order can only be out with one delivery man at a time.
+    uniqueIndex("deliveries_active_so_uq").on(t.soId).where(sql`status IN ('assigned', 'out')`),
+    uniqueIndex("deliveries_active_invoice_uq").on(t.invoiceId).where(sql`status IN ('assigned', 'out')`),
+  ],
+);
+
+export const deliveryLines = pgTable("delivery_lines", {
+  distributorId: tenantId(),
+  id: serial("id").primaryKey(),
+  deliveryId: integer("delivery_id").notNull().references(() => deliveries.id, { onDelete: "cascade" }),
+  /** One of these is set: the order line he will invoice, or the invoice line he delivers. */
+  soLineId: integer("so_line_id").references(() => soLines.id),
+  invoiceLineId: integer("invoice_line_id").references(() => invoiceLines.id),
+  itemId: integer("item_id").notNull().references(() => items.id),
+  qtyPlanned: integer("qty_planned").notNull(),
+  qtyDelivered: integer("qty_delivered").notNull().default(0),
+  /** Why this line was not fully delivered. */
+  reason: text("reason"),
+});
+
+// ───────────────────────── in-app notifications for one person ─────────────────────────
+
+/** Messages for a single login (e.g. "New delivery assigned to you"). The admin feed is activity_log instead. */
+export const userNotifications = pgTable(
+  "user_notifications",
+  {
+    distributorId: tenantId(),
+    id: serial("id").primaryKey(),
+    userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+    title: text("title").notNull(),
+    body: text("body"),
+    href: text("href"),
+    readAt: timestamp("read_at", { withTimezone: true }),
+  },
+  (t) => [index("user_notifications_user_idx").on(t.userId, t.at)],
 );

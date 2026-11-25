@@ -66,11 +66,13 @@ export async function creditStatus(dbx: Tx | typeof db, customerId: number, onDa
 const fmt = (n: number) => n.toLocaleString("en-PK", { maximumFractionDigits: 2 });
 
 /** Throws when a customer is blocked, over limit, or (optionally) has overdue bills. */
-async function enforceCredit(tx: Tx, customerId: number, opts: { checkOverdue: boolean; onDate: string }) {
+async function enforceCredit(tx: Tx, customerId: number, opts: { checkOverdue: boolean; onDate: string; cashOnlyOk?: boolean }) {
   const [c] = await tx.select().from(customers).where(eq(customers.id, customerId)).for("update");
   if (!c) throw new DomainError(`Customer #${customerId} not found`);
   if (c.blocked) throw new DomainError(`${c.name} is blocked`);
   if (c.creditOverride) return;
+  // A cash-only shop (limit 0) gets no credit, but its order is still taken: the money is collected on delivery.
+  if (opts.cashOnlyOk && c.creditLimit !== null && toNum(c.creditLimit) === 0) return;
   const s = await creditStatus(tx, customerId, opts.onDate);
   if (opts.checkOverdue && s.overdueCount > 0) {
     throw new DomainError(`${c.name} has ${s.overdueCount} overdue bill(s) totalling Rs ${fmt(s.overdueAmount)}. Collect payment first.`);
@@ -139,7 +141,7 @@ export async function submitSalesOrder(id: number) {
     assert(so.status === "draft", `${so.no} is ${so.status}, only drafts can be submitted`);
     await tx.update(salesOrders).set({ status: "submitted", submittedAt: new Date() }).where(eq(salesOrders.id, id));
     // Checked after the status flip so this order's value counts toward exposure.
-    await enforceCredit(tx, so.customerId, { checkOverdue: true, onDate: today() });
+    await enforceCredit(tx, so.customerId, { checkOverdue: true, onDate: today(), cashOnlyOk: true });
   });
 }
 
@@ -161,7 +163,7 @@ export async function setSalesOrderClosed(id: number, closed: boolean) {
     const so = await lockSo(tx, id);
     assert(so.status === "submitted", `${so.no} is ${so.status}`);
     await tx.update(salesOrders).set({ closed }).where(eq(salesOrders.id, id));
-    if (!closed) await enforceCredit(tx, so.customerId, { checkOverdue: false, onDate: today() });
+    if (!closed) await enforceCredit(tx, so.customerId, { checkOverdue: false, onDate: today(), cashOnlyOk: true });
   });
 }
 
@@ -183,6 +185,10 @@ export const invoiceInput = z.object({
   warehouseId: z.coerce.number().int().positive(),
   date: isoDate.default(today),
   remarks: z.string().optional().nullable(),
+  /** Money collected on delivery (0 = all on credit). */
+  paidNow: z.coerce.number().min(0, "Paid amount can’t be negative").default(0),
+  paidMethod: z.enum(["cash", "bank", "cheque"]).default("cash"),
+  paidReference: z.string().optional().nullable(),
   lines: z
     .array(
       z.object({
@@ -215,6 +221,8 @@ export async function createSalesInvoice(input: unknown) {
     }
     const rows = lines.map((l) => ({ ...l, amount: round2(l.qty * l.rate) }));
     const total = round2(rows.reduce((s, l) => s + l.amount, 0));
+    const paidNow = round2(v.paidNow);
+    assert(paidNow <= total, `Paid now (Rs ${fmt(paidNow)}) can’t be more than the bill total (Rs ${fmt(total)})`);
     const [inv] = await tx
       .insert(salesInvoices)
       .values({
@@ -227,6 +235,9 @@ export async function createSalesInvoice(input: unknown) {
         dueDate: addDays(v.date, c.creditDays),
         remarks: v.remarks ?? null,
         total: m(total),
+        paidNow: m(paidNow),
+        paidMethod: paidNow > 0 ? v.paidMethod : null,
+        paidReference: paidNow > 0 ? v.paidReference?.trim() || null : null,
       })
       .returning();
     await tx.insert(invoiceLines).values(
@@ -299,9 +310,36 @@ export async function submitSalesInvoice(id: number) {
       againstId: id,
       dueDate: inv.dueDate,
     });
+    // Paid on delivery: record the receipt now, against this invoice only.
+    const paidNow = round2(Math.min(toNum(inv.paidNow), toNum(inv.total)));
+    if (paidNow > 0) {
+      const [rc] = await tx
+        .insert(receipts)
+        .values({
+          no: await nextNo(tx, SERIES.receipt, inv.date),
+          date: inv.date,
+          customerId: inv.customerId,
+          salespersonId: inv.salespersonId,
+          amount: m(paidNow),
+          method: inv.paidMethod ?? "cash",
+          reference: inv.paidReference,
+          remarks: `Paid on delivery for ${inv.no}`,
+        })
+        .returning();
+      await tx.insert(receiptAllocations).values({ receiptId: rc.id, invoiceId: id, amount: m(paidNow) });
+      await submitReceiptTx(tx, rc.id);
+      await tx.update(salesInvoices).set({ paidReceiptId: rc.id }).where(eq(salesInvoices.id, id));
+    }
+
     // Order-linked lines were credit-checked at order time; only check free (unordered) sales.
+    // Fully paid on delivery = no credit given, so only a blocked shop stops it.
     const hasUnordered = lines.some((l) => !l.line.soLineId);
-    if (hasUnordered) await enforceCredit(tx, inv.customerId, { checkOverdue: !inv.soId, onDate: inv.date });
+    const onCredit = round2(toNum(inv.total) - paidNow);
+    if (hasUnordered && onCredit > 0) await enforceCredit(tx, inv.customerId, { checkOverdue: !inv.soId, onDate: inv.date, cashOnlyOk: true });
+    else if (hasUnordered) {
+      const [c] = await tx.select({ name: customers.name, blocked: customers.blocked }).from(customers).where(eq(customers.id, inv.customerId));
+      if (c?.blocked) throw new DomainError(`${c.name} is blocked`);
+    }
   });
 }
 
@@ -314,6 +352,11 @@ export async function cancelSalesInvoice(id: number) {
       .from(salesReturns)
       .where(and(eq(salesReturns.invoiceId, id), eq(salesReturns.status, "submitted")));
     assert(ret === 0, `${inv.no} has sales returns. Cancel them first.`);
+    // The receipt made for "paid on delivery" belongs to this invoice: cancel it along with it.
+    if (inv.paidReceiptId) {
+      const [prc] = await tx.select().from(receipts).where(eq(receipts.id, inv.paidReceiptId)).for("update");
+      if (prc?.status === "submitted") await cancelReceiptTx(tx, prc.id);
+    }
     const [{ rc }] = await tx
       .select({ rc: sql<number>`count(*)::int` })
       .from(receiptAllocations)
@@ -540,7 +583,11 @@ export async function createReceipt(input: unknown) {
 }
 
 export async function submitReceipt(id: number) {
-  return db.transaction(async (tx) => {
+  return db.transaction((tx) => submitReceiptTx(tx, id));
+}
+
+async function submitReceiptTx(tx: Tx, id: number) {
+  {
     const [rc] = await tx.select().from(receipts).where(eq(receipts.id, id)).for("update");
     if (!rc) throw new DomainError(`Receipt #${id} not found`);
     assert(rc.status === "draft", `${rc.no} is ${rc.status}, only drafts can be submitted`);
@@ -582,17 +629,19 @@ export async function submitReceipt(id: number) {
       againstId: id,
     });
     await tx.update(receipts).set({ status: "submitted", submittedAt: new Date() }).where(eq(receipts.id, id));
-  });
+  }
 }
 
 export async function cancelReceipt(id: number) {
-  return db.transaction(async (tx) => {
-    const [rc] = await tx.select().from(receipts).where(eq(receipts.id, id)).for("update");
-    if (!rc) throw new DomainError(`Receipt #${id} not found`);
-    assert(rc.status === "submitted", `${rc.no} is ${rc.status}`);
-    await reverseParty(tx, "receipt", id, today());
-    await tx.update(receipts).set({ status: "cancelled", cancelledAt: new Date() }).where(eq(receipts.id, id));
-  });
+  return db.transaction((tx) => cancelReceiptTx(tx, id));
+}
+
+async function cancelReceiptTx(tx: Tx, id: number) {
+  const [rc] = await tx.select().from(receipts).where(eq(receipts.id, id)).for("update");
+  if (!rc) throw new DomainError(`Receipt #${id} not found`);
+  assert(rc.status === "submitted", `${rc.no} is ${rc.status}`);
+  await reverseParty(tx, "receipt", id, today());
+  await tx.update(receipts).set({ status: "cancelled", cancelledAt: new Date() }).where(eq(receipts.id, id));
 }
 
 export async function invoiceOutstanding(invoiceId: number) {

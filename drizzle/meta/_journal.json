@@ -15,6 +15,62 @@
       "when": 1794900716331,
       "tag": "0001_attachments",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1795154314539,
+      "tag": "0002_customer_type",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1795156115420,
+      "tag": "0003_invoice_paid_now",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1795157577242,
+      "tag": "0004_free_goods",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1795427275328,
+      "tag": "0005_activity_log",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1795427922902,
+      "tag": "0006_multi_tenant_auth",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1795501977786,
+      "tag": "0007_delivery",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1795505678443,
+      "tag": "0008_delivery_invoices_notifications",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1795521914749,
+      "tag": "0009_delivery_pay_reference",
+      "breakpoints": true
     }
   ]
 }

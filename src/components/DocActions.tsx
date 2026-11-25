@@ -119,6 +119,7 @@ export function DocActions({
   closed,
   next,
   printable,
+  assign,
 }: {
   kind: DocKind;
   id: number;
@@ -127,6 +128,7 @@ export function DocActions({
   closed?: boolean;
   next: NextStep[];
   printable?: boolean;
+  assign?: React.ReactNode;
 }) {
   const { ask, run, pending, dialog } = useDocCommand(kind, id, no);
   const canClose = kind === "purchase_order" || kind === "sales_order";
@@ -143,6 +145,7 @@ export function DocActions({
           </button>
         </>
       )}
+      {status === "submitted" && assign}
       {status === "submitted" &&
         next.map((n) => (
           <Link key={n.kind} className="btn-primary" href={`${docHref(n.kind)}/new?from=${id}`}>

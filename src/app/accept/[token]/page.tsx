@@ -1,0 +1,44 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { AuthCard } from "@/components/AuthCard";
+import { AcceptForm } from "@/components/AuthForms";
+import { ROLE_LABEL } from "@/lib/roles";
+import { peekToken } from "@/server/auth/service";
+
+export const metadata: Metadata = { title: "Set your password · DMS", robots: { index: false } };
+
+/** Landing page for the one-time link an administrator shares: set a password (invite) or choose a new one (reset). */
+export default async function AcceptPage({ params }: PageProps<"/accept/[token]">) {
+  const { token } = await params;
+  const info = await peekToken(token);
+
+  if (!info) {
+    return (
+      <AuthCard title="This link no longer works" subtitle="It may have expired, already been used, or been replaced by a newer one.">
+        <p className="text-sm text-slate-600">Ask your administrator to send you a new link.</p>
+        <Link href="/login" className="btn mt-4 w-full">Go to sign in</Link>
+      </AuthCard>
+    );
+  }
+
+  const invite = info.kind === "invite";
+  return (
+    <AuthCard
+      title={invite ? `Welcome, ${info.name}` : "Choose a new password"}
+      subtitle={
+        <>
+          {invite ? (
+            <>
+              You have been added to <b>{info.distributorName}</b> as {ROLE_LABEL[info.role].toLowerCase()}.
+            </>
+          ) : (
+            <>Resetting the password for your {info.distributorName} login.</>
+          )}{" "}
+          Sign in with <b>{info.email}</b>.
+        </>
+      }
+    >
+      <AcceptForm token={token} cta={invite ? "Set password & sign in" : "Save password & sign in"} />
+    </AuthCard>
+  );
+}

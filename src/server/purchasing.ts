@@ -19,7 +19,6 @@ import { ensureBatch, move, reverseStock } from "./stock";
 import { assert, DomainError, m, r, round2, today, toNum } from "./util";
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Date must be YYYY-MM-DD");
-const qty = z.coerce.number().int("Qty must be whole pieces").positive("Qty must be more than 0");
 const money = z.coerce.number().min(0);
 
 // ───────────────────────── Purchase Order ─────────────────────────
@@ -29,7 +28,18 @@ export const poInput = z.object({
   warehouseId: z.coerce.number().int().positive(),
   date: isoDate.default(today),
   remarks: z.string().optional().nullable(),
-  lines: z.array(z.object({ itemId: z.coerce.number().int().positive(), qty, rate: money })).min(1, "Add at least one item"),
+  lines: z
+    .array(
+      z.object({
+        itemId: z.coerce.number().int().positive(),
+        qty: z.coerce.number().int("Qty must be whole pieces").min(0),
+        rate: money,
+        /** Free pieces under the supplier's scheme. A line can be free-only (qty 0). */
+        freeQty: z.coerce.number().int("Free qty must be whole pieces").min(0).default(0),
+      }),
+    )
+    .min(1, "Add at least one item")
+    .refine((ls) => ls.every((l) => l.qty + l.freeQty > 0), "Each line needs a qty or free qty above 0"),
 });
 
 export async function createPurchaseOrder(input: unknown) {
@@ -48,7 +58,9 @@ export async function createPurchaseOrder(input: unknown) {
         total: m(total),
       })
       .returning();
-    await tx.insert(poLines).values(lines.map((l) => ({ poId: po.id, itemId: l.itemId, qty: l.qty, rate: r(l.rate), amount: m(l.amount) })));
+    await tx
+      .insert(poLines)
+      .values(lines.map((l) => ({ poId: po.id, itemId: l.itemId, qty: l.qty, freeQty: l.freeQty, rate: r(l.rate), amount: m(l.amount) })));
     return po;
   });
 }
@@ -114,6 +126,8 @@ export const grnInput = z.object({
         itemId: z.coerce.number().int().positive(),
         qty: z.coerce.number().int().min(0),
         rejectedQty: z.coerce.number().int().min(0).default(0),
+        /** Free pieces received under a supplier scheme (stock at zero cost, not billed). */
+        freeQty: z.coerce.number().int("Free qty must be whole pieces").min(0).default(0),
         rate: money,
         batchNo: z.string().optional().nullable(),
         expiryDate: isoDate.optional().nullable().or(z.literal("").transform(() => null)),
@@ -125,8 +139,8 @@ export const grnInput = z.object({
 export async function createGrn(input: unknown) {
   const v = grnInput.parse(input);
   return db.transaction(async (tx) => {
-    const lines = v.lines.filter((l) => l.qty > 0 || l.rejectedQty > 0);
-    assert(lines.length > 0, "Enter a received or rejected qty on at least one line");
+    const lines = v.lines.filter((l) => l.qty > 0 || l.rejectedQty > 0 || l.freeQty > 0);
+    assert(lines.length > 0, "Enter a received, free or rejected qty on at least one line");
     if (v.poId) {
       const po = await lockPo(tx, v.poId);
       assert(po.status === "submitted" && !po.closed, `${po.no} is not open for receiving`);
@@ -161,6 +175,7 @@ export async function createGrn(input: unknown) {
         itemId: l.itemId,
         qty: l.qty,
         rejectedQty: l.rejectedQty,
+        freeQty: l.freeQty,
         rate: r(l.rate),
         amount: m(l.amount),
         batchNo: l.batchNo?.trim() || null,
@@ -186,28 +201,23 @@ export async function submitGrn(id: number) {
       assert(po.status === "submitted" && !po.closed, `${po.no} is not open for receiving`);
     }
     const lines = await tx
-      .select({ line: grnLines, hasBatch: items.hasBatch })
+      .select({ line: grnLines, hasBatch: items.hasBatch, itemName: items.name })
       .from(grnLines)
       .innerJoin(items, eq(items.id, grnLines.itemId))
       .where(eq(grnLines.grnId, id))
       .orderBy(grnLines.itemId);
-    for (const { line, hasBatch } of lines) {
-      if (line.qty === 0) continue;
+    for (const { line, hasBatch, itemName } of lines) {
+      if (line.qty === 0 && line.freeQty === 0) continue;
       let batchId: number | null = null;
       if (hasBatch) {
+        assert(!!line.batchNo?.trim() && !!line.expiryDate, `${itemName} is batch tracked: enter its batch no. and expiry date`);
         batchId = await ensureBatch(tx, line.itemId, line.batchNo ?? "", line.expiryDate);
         await tx.update(grnLines).set({ batchId }).where(eq(grnLines.id, line.id));
       }
-      await move(tx, {
-        itemId: line.itemId,
-        warehouseId: g.warehouseId,
-        batchId,
-        qty: line.qty,
-        rate: toNum(line.rate),
-        voucherType: "grn",
-        voucherId: id,
-        voucherLineId: line.id,
-      });
+      const base = { itemId: line.itemId, warehouseId: g.warehouseId, batchId, voucherType: "grn", voucherId: id, voucherLineId: line.id };
+      if (line.qty > 0) await move(tx, { ...base, qty: line.qty, rate: toNum(line.rate) });
+      // Free goods: separate stock entry at zero cost, which lowers the average cost of the item.
+      if (line.freeQty > 0) await move(tx, { ...base, qty: line.freeQty, rate: 0 });
     }
     // Flip status first: the recompute sums *submitted* GRN lines, including this one.
     await tx.update(grns).set({ status: "submitted", submittedAt: new Date() }).where(eq(grns.id, id));

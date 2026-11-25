@@ -5,7 +5,7 @@ import { useCallback, useState, type ReactNode } from "react";
 import { DOC_EXTRA_LABEL, DOC_META, docHref, fmtMoney, fmtQty, type DocKind } from "@/lib/docs-meta";
 import { FileLinks, fileBadge, isImage, PreviewBody, savedView, type Meta, type View } from "./Attachments";
 import { Modal } from "./Modal";
-import { Badge } from "./ui";
+import { Badge, CustomerLink } from "./ui";
 
 type Row = Record<string, unknown>;
 type Doc = {
@@ -121,7 +121,8 @@ function DocBody({ kind, doc, onPreview }: { kind: DocKind; doc: Doc; onPreview:
         <div className="rounded-lg border border-emerald-100 bg-emerald-50/60 px-4 py-3">
           <div className="text-2xl font-semibold tabular-nums text-slate-900">{fmtMoney(total)}</div>
           <div className="mt-0.5 text-sm text-slate-600">
-            {kind === "supplier_payment" ? "Paid to" : "Received from"} <b className="text-slate-800">{String(h.party)}</b>
+            {kind === "supplier_payment" ? "Paid to" : "Received from"}{" "}
+            <b className="text-slate-800">{meta.party === "customer" ? <CustomerLink id={h.party_id as number} name={String(h.party)} /> : String(h.party)}</b>
             {methodText && (
               <>
                 {" "}
@@ -137,7 +138,9 @@ function DocBody({ kind, doc, onPreview }: { kind: DocKind; doc: Doc; onPreview:
       <dl className="grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-3">
         <Info label="Number">{h.no}</Info>
         <Info label="Date">{String(h.date)}</Info>
-        {h.party ? <Info label={partyLabel}>{String(h.party)}</Info> : null}
+        {h.party ? (
+          <Info label={partyLabel}>{meta.party === "customer" ? <CustomerLink id={h.party_id as number} name={String(h.party)} /> : String(h.party)}</Info>
+        ) : null}
         {!isPayment(kind) && h.total !== null && h.total !== undefined && <Info label="Total">{fmtMoney(total)}</Info>}
         {h.open !== undefined && h.open !== null && !isPayment(kind) && <Info label="Still to pay">{fmtMoney(n(h.open))}</Info>}
         {h.due_date ? <Info label="Due date">{String(h.due_date)}</Info> : null}

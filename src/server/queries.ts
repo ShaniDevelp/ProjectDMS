@@ -2,7 +2,9 @@ import "server-only";
 import { sql, type SQL } from "drizzle-orm";
 import { connection } from "next/server";
 import { db } from "@/db";
+import { invoiceDelivery } from "@/lib/delivery-meta";
 import type { DocKind } from "@/lib/docs-meta";
+import { collectorSalespersonId, toReceiveSql } from "./collector";
 import { creditStatus } from "./selling";
 import { today, toNum } from "./util";
 
@@ -49,7 +51,11 @@ export function badgeFor(kind: DocKind, r: Row): Badge {
       return progressBadge(n(r.done_qty), n(r.total_qty), ["To Deliver", "Partly Delivered", "Delivered"]);
     case "grn":
       return progressBadge(n(r.done_qty), n(r.total_qty), ["To Bill", "Partly Billed", "Billed"]);
-    case "sales_invoice":
+    case "sales_invoice": {
+      // Nothing received yet = "Pending" (the delivery man records what the shop pays).
+      const b = payBadge(n(r.total), n(r.open), (r.due_date as string) ?? null);
+      return b.label === "Unpaid" ? { ...b, label: "Pending" } : b;
+    }
     case "purchase_bill":
       return payBadge(n(r.total), n(r.open), (r.due_date as string) ?? null);
     default:
@@ -60,44 +66,51 @@ export function badgeFor(kind: DocKind, r: Row): Badge {
 // ───────────────────────── lists ─────────────────────────
 
 const LIST_SQL: Record<DocKind, SQL> = {
-  sales_order: sql`SELECT d.id, d.no, d.date::text, d.status, d.closed, d.total, c.name AS party, sp.name AS extra,
+  sales_order: sql`SELECT d.id, c.id AS party_id, d.salesperson_id AS rep_id, d.no, d.date::text, d.status, d.closed, d.total, c.name AS party, sp.name AS extra,
       (SELECT sum(qty) FROM so_lines WHERE so_id = d.id) AS total_qty, (SELECT sum(least(invoiced_qty, qty)) FROM so_lines WHERE so_id = d.id) AS done_qty,
       (SELECT coalesce(sum(greatest(qty - invoiced_qty, 0) * rate), 0) FROM so_lines WHERE so_id = d.id) AS pending_amt
     FROM sales_orders d JOIN customers c ON c.id = d.customer_id LEFT JOIN salespersons sp ON sp.id = d.salesperson_id`,
-  sales_invoice: sql`SELECT d.id, d.no, d.date::text, d.status, d.total, d.due_date::text, c.name AS party, sp.name AS extra,
-      (SELECT coalesce(sum(amount),0) FROM party_ledger WHERE against_type='sales_invoice' AND against_id=d.id) AS open
+  sales_invoice: sql`SELECT d.id, c.id AS party_id, d.salesperson_id AS rep_id, d.no, d.date::text, d.status, d.total, d.due_date::text, d.paid_now, d.paid_method, c.name AS party, sp.name AS extra,
+      (SELECT coalesce(sum(amount),0) FROM party_ledger WHERE against_type='sales_invoice' AND against_id=d.id) AS open,
+      (d.delivered_at IS NOT NULL) AS delivered,
+      ${toReceiveSql(sql`d.id`)} AS to_receive,
+      (SELECT u.name FROM deliveries x JOIN users u ON u.id = x.assigned_to WHERE x.invoice_id = d.id AND x.status IN ('delivered', 'partial') ORDER BY x.id DESC LIMIT 1) AS col_man,
+      (SELECT x.status FROM deliveries x WHERE x.invoice_id = d.id AND x.status <> 'cancelled' ORDER BY x.id DESC LIMIT 1) AS del_status,
+      (SELECT u.name FROM users u WHERE u.id = (SELECT x.assigned_to FROM deliveries x WHERE x.invoice_id = d.id AND x.status IN ('assigned', 'out') ORDER BY x.id DESC LIMIT 1)) AS del_man
     FROM sales_invoices d JOIN customers c ON c.id = d.customer_id LEFT JOIN salespersons sp ON sp.id = d.salesperson_id`,
-  sales_return: sql`SELECT d.id, d.no, d.date::text, d.status, d.total, c.name AS party, i.no AS extra
+  sales_return: sql`SELECT d.id, c.id AS party_id, d.no, d.date::text, d.status, d.total, c.name AS party, i.no AS extra
     FROM sales_returns d JOIN customers c ON c.id = d.customer_id JOIN sales_invoices i ON i.id = d.invoice_id`,
-  receipt: sql`SELECT d.id, d.no, d.date::text, d.status, d.amount AS total, c.name AS party, d.method AS extra
+  receipt: sql`SELECT d.id, c.id AS party_id, d.salesperson_id AS rep_id, d.no, d.date::text, d.status, d.amount AS total, c.name AS party, d.method AS extra
     FROM receipts d JOIN customers c ON c.id = d.customer_id`,
-  purchase_order: sql`SELECT d.id, d.no, d.date::text, d.status, d.closed, d.total, s.name AS party, w.name AS extra,
+  purchase_order: sql`SELECT d.id, s.id AS party_id, d.no, d.date::text, d.status, d.closed, d.total, s.name AS party, w.name AS extra,
       (SELECT sum(qty) FROM po_lines WHERE po_id = d.id) AS total_qty, (SELECT sum(least(received_qty, qty)) FROM po_lines WHERE po_id = d.id) AS done_qty,
       (SELECT coalesce(sum(greatest(qty - received_qty, 0) * rate), 0) FROM po_lines WHERE po_id = d.id) AS pending_amt
     FROM purchase_orders d JOIN suppliers s ON s.id = d.supplier_id JOIN warehouses w ON w.id = d.warehouse_id`,
-  grn: sql`SELECT d.id, d.no, d.date::text, d.status, d.total, s.name AS party, w.name AS extra,
+  grn: sql`SELECT d.id, s.id AS party_id, d.no, d.date::text, d.status, d.total, s.name AS party, w.name AS extra,
       (SELECT sum(qty) FROM grn_lines WHERE grn_id = d.id) AS total_qty, (SELECT sum(least(billed_qty, qty)) FROM grn_lines WHERE grn_id = d.id) AS done_qty,
       (SELECT coalesce(sum(greatest(qty - billed_qty, 0) * rate), 0) FROM grn_lines WHERE grn_id = d.id) AS pending_amt
     FROM grns d JOIN suppliers s ON s.id = d.supplier_id JOIN warehouses w ON w.id = d.warehouse_id`,
-  purchase_bill: sql`SELECT d.id, d.no, d.date::text, d.status, d.total, d.due_date::text, s.name AS party, d.supplier_bill_no AS extra,
+  purchase_bill: sql`SELECT d.id, s.id AS party_id, d.no, d.date::text, d.status, d.total, d.due_date::text, s.name AS party, d.supplier_bill_no AS extra,
       (SELECT coalesce(sum(amount),0) FROM party_ledger WHERE against_type='purchase_bill' AND against_id=d.id) AS open
     FROM purchase_bills d JOIN suppliers s ON s.id = d.supplier_id`,
-  supplier_payment: sql`SELECT d.id, d.no, d.date::text, d.status, d.amount AS total, s.name AS party, d.method AS extra
+  supplier_payment: sql`SELECT d.id, s.id AS party_id, d.no, d.date::text, d.status, d.amount AS total, s.name AS party, d.method AS extra
     FROM supplier_payments d JOIN suppliers s ON s.id = d.supplier_id`,
   stock_transfer: sql`SELECT d.id, d.no, d.date::text, d.status, NULL AS total, f.name || ' → ' || t.name AS party, NULL AS extra
     FROM stock_transfers d JOIN warehouses f ON f.id = d.from_warehouse_id JOIN warehouses t ON t.id = d.to_warehouse_id`,
-  stock_adjustment: sql`SELECT d.id, d.no, d.date::text, d.status, NULL AS total, w.name AS party, d.reason AS extra
+  stock_adjustment: sql`SELECT d.id, w.id AS party_id, d.no, d.date::text, d.status, NULL AS total, w.name AS party, d.reason AS extra
     FROM stock_adjustments d JOIN warehouses w ON w.id = d.warehouse_id`,
 };
 
 export async function listDocs(kind: DocKind) {
   const rows = await q(sql`SELECT x.*, (SELECT count(*)::int FROM attachments a WHERE a.doc_kind = ${kind} AND a.doc_id = x.id) AS files
-    FROM (${LIST_SQL[kind]}) x ORDER BY x.id DESC LIMIT 300`);
+    FROM (${LIST_SQL[kind]}) x ORDER BY x.id DESC`);
   return rows.map((r) => ({
     id: Number(r.id),
     no: String(r.no),
     date: String(r.date),
     party: String(r.party ?? ""),
+    partyId: r.party_id === undefined || r.party_id === null ? null : Number(r.party_id),
+    repId: r.rep_id === undefined || r.rep_id === null ? null : Number(r.rep_id),
     extra: (r.extra as string | null) ?? null,
     total: r.total === null || r.total === undefined ? null : n(r.total),
     open: r.open === undefined ? null : n(r.open),
@@ -109,7 +122,21 @@ export async function listDocs(kind: DocKind) {
     pendingAmt: r.pending_amt === undefined ? null : n(r.pending_amt),
     files: Number(r.files ?? 0),
     badge: badgeFor(kind, r),
+    /** Sales invoices only: has the goods reached the shop, and who has them now. */
+    toReceive: r.to_receive === undefined ? 0 : n(r.to_receive),
+    collectedBy: (r.col_man as string | null | undefined) ?? null,
+    delivery:
+      r.delivered === undefined
+        ? null
+        : { state: invoiceDelivery(Boolean(r.delivered), (r.del_status as string | null) ?? null), man: (r.del_man as string | null) ?? null },
   }));
+}
+
+/** Doc no, party and total of one document (for the activity log). No `connection()`: safe inside actions. */
+export async function docBrief(kind: DocKind, id: number): Promise<{ no: string; party: string | null; total: number | null } | null> {
+  const [r] = (await db.execute(sql`SELECT x.no, x.party, x.total FROM (${LIST_SQL[kind]}) x WHERE x.id = ${id}`)).rows as Row[];
+  if (!r) return null;
+  return { no: String(r.no), party: (r.party as string | null) ?? null, total: r.total === null || r.total === undefined ? null : n(r.total) };
 }
 
 // ───────────────────────── single document ─────────────────────────
@@ -127,7 +154,9 @@ export async function getDoc(kind: DocKind, id: number) {
 
   switch (kind) {
     case "purchase_order":
-      lines = await q(sql`SELECT l.*, ${itemCols} FROM po_lines l JOIN items it ON it.id = l.item_id WHERE l.po_id = ${id} ORDER BY l.id`);
+      lines = await q(sql`SELECT l.*, ${itemCols},
+          coalesce((SELECT sum(gl.free_qty) FROM grn_lines gl JOIN grns g ON g.id = gl.grn_id WHERE gl.po_line_id = l.id AND g.status = 'submitted'), 0) AS free_received
+        FROM po_lines l JOIN items it ON it.id = l.item_id WHERE l.po_id = ${id} ORDER BY l.id`);
       related = await q(sql`SELECT 'grn' AS kind, id, no, status FROM grns WHERE po_id = ${id} ORDER BY id`);
       break;
     case "grn":
@@ -205,8 +234,16 @@ const TABLE_OF: Record<DocKind, string> = {
 
 // ───────────────────────── form data ─────────────────────────
 
+/** Name, owner, phone and address of a customer (for the printed invoice). */
+export async function customerContact(id: number) {
+  const [c] = await q(sql`SELECT name, owner_name, phone, address FROM customers WHERE id = ${id}`);
+  return c
+    ? { name: String(c.name), owner: (c.owner_name as string | null) ?? null, phone: (c.phone as string | null) ?? null, address: (c.address as string | null) ?? null }
+    : null;
+}
+
 export async function formOptions() {
-  const [items, customers, suppliers, warehouses, salespersons, territories, stock] = await Promise.all([
+  const [items, customers, suppliers, warehouses, salespersons, territories, stock, batches, customerTypes] = await Promise.all([
     q<{ id: number; code: string; name: string; pcs_per_carton: number; has_batch: boolean; buy_rate: string; sell_rate: string }>(
       sql`SELECT id, code, name, pcs_per_carton, has_batch, buy_rate, sell_rate FROM items WHERE active ORDER BY name`,
     ),
@@ -220,6 +257,11 @@ export async function formOptions() {
     q<{ id: number; name: string }>(sql`SELECT id, name FROM salespersons WHERE active ORDER BY name`),
     q<{ id: number; name: string }>(sql`SELECT id, name FROM territories ORDER BY name`),
     q<{ item_id: number; warehouse_id: number; qty: number }>(sql`SELECT item_id, warehouse_id, qty FROM stock_balances WHERE qty <> 0`),
+    q<{ id: number; item_id: number; warehouse_id: number; batch_no: string; expiry_date: string | null; qty: number; days_left: number | null }>(
+      sql`SELECT b.id, bb.item_id, bb.warehouse_id, b.batch_no, b.expiry_date::text, bb.qty, (b.expiry_date - ${today()}::date) AS days_left
+          FROM batch_balances bb JOIN batches b ON b.id = bb.batch_id WHERE bb.qty > 0 ORDER BY b.expiry_date NULLS LAST, b.id`,
+    ),
+    q<{ t: string }>(sql`SELECT customer_type AS t FROM customers WHERE customer_type IS NOT NULL GROUP BY 1 ORDER BY count(*) DESC, 1`),
   ]);
   return {
     items: items.map((i) => ({ ...i, buy_rate: n(i.buy_rate), sell_rate: n(i.sell_rate) })),
@@ -236,6 +278,8 @@ export async function formOptions() {
     salespersons,
     territories,
     stock,
+    customerTypes: customerTypes.map((r) => r.t),
+    batches: batches.map((b) => ({ ...b, qty: Number(b.qty), days_left: b.days_left === null ? null : Number(b.days_left) })),
   };
 }
 export type FormOptions = Awaited<ReturnType<typeof formOptions>>;
@@ -246,13 +290,18 @@ export async function prefill(kind: DocKind, fromId: number) {
     case "grn": {
       const [po] = await q(sql`SELECT * FROM purchase_orders WHERE id = ${fromId}`);
       if (!po) return null;
-      const lines = await q(sql`SELECT id AS po_line_id, item_id, greatest(qty - received_qty, 0) AS qty, rate FROM po_lines WHERE po_id = ${fromId} ORDER BY id`);
+      const lines = await q(sql`SELECT pl.id AS po_line_id, pl.item_id, greatest(pl.qty - pl.received_qty, 0) AS qty, pl.rate,
+          greatest(pl.free_qty - coalesce((SELECT sum(gl.free_qty) FROM grn_lines gl JOIN grns g ON g.id = gl.grn_id
+            WHERE gl.po_line_id = pl.id AND g.status = 'submitted'), 0), 0) AS free_qty
+        FROM po_lines pl WHERE pl.po_id = ${fromId} ORDER BY pl.id`);
       return { header: { supplierId: po.supplier_id, poId: po.id, warehouseId: po.warehouse_id, sourceNo: po.no }, lines };
     }
     case "purchase_bill": {
       const [g] = await q(sql`SELECT * FROM grns WHERE id = ${fromId}`);
       if (!g) return null;
-      const lines = await q(sql`SELECT id AS grn_line_id, item_id, greatest(qty - billed_qty, 0) AS qty, rate FROM grn_lines WHERE grn_id = ${fromId} ORDER BY id`);
+      // Free (scheme) pieces are never billed: only paid qty lines are offered.
+      const lines = await q(sql`SELECT id AS grn_line_id, item_id, greatest(qty - billed_qty, 0) AS qty, rate FROM grn_lines
+        WHERE grn_id = ${fromId} AND qty > 0 ORDER BY id`);
       return { header: { supplierId: g.supplier_id, grnId: g.id, sourceNo: g.no }, lines };
     }
     case "sales_invoice": {
@@ -274,7 +323,27 @@ export async function prefill(kind: DocKind, fromId: number) {
       const [inv] = await q(sql`SELECT i.*, (SELECT coalesce(sum(amount),0) FROM party_ledger WHERE against_type='sales_invoice' AND against_id=i.id) AS open
         FROM sales_invoices i WHERE id = ${fromId}`);
       if (!inv) return null;
-      return { header: { customerId: inv.customer_id, invoiceId: inv.id, amount: n(inv.open), sourceNo: inv.no }, lines: [] };
+      // Collected by = the delivery man who delivered it.
+      const [man] = await q(sql`SELECT u.name, d.pay_method, d.pay_reference, ${toReceiveSql(sql`d.invoice_id`)} AS to_receive
+        FROM deliveries d JOIN users u ON u.id = d.assigned_to
+        WHERE d.invoice_id = ${fromId} AND d.status IN ('delivered', 'partial') ORDER BY d.id DESC LIMIT 1`);
+      const collectorId = man ? await collectorSalespersonId(String(man.name)) : null;
+      const open = n(inv.open);
+      const taken = man ? Math.min(n(man.to_receive), open) : 0;
+      return {
+        header: {
+          customerId: inv.customer_id,
+          invoiceId: inv.id,
+          amount: open,
+          sourceNo: inv.no,
+          salespersonId: collectorId,
+          // What the delivery man took, if the office has not booked it yet.
+          collected: taken > 0 ? taken : null,
+          method: taken > 0 ? ((man.pay_method as string | null) ?? "cash") : null,
+          reference: taken > 0 ? ((man.pay_reference as string | null) ?? "") : null,
+        },
+        lines: [],
+      };
     }
     case "supplier_payment": {
       const [b] = await q(sql`SELECT b.*, (SELECT coalesce(sum(amount),0) FROM party_ledger WHERE against_type='purchase_bill' AND against_id=b.id) AS open
@@ -293,55 +362,182 @@ export type Prefill = NonNullable<Awaited<ReturnType<typeof prefill>>>;
 export async function dashboard() {
   await connection();
   const d = today();
-  const [[sales], [coll], [ar], [ap], [stock], low, overdue, topSp] = await Promise.all([
-    q(sql`SELECT coalesce(sum(total),0) AS total, count(*)::int AS n FROM sales_invoices WHERE status='submitted' AND date = ${d}`),
-    q(sql`SELECT coalesce(sum(amount),0) AS total FROM receipts WHERE status='submitted' AND date = ${d}`),
-    q(sql`SELECT coalesce(sum(amount),0) AS total FROM party_ledger WHERE party_type='customer'`),
-    q(sql`SELECT coalesce(sum(amount),0) AS total FROM party_ledger WHERE party_type='supplier'`),
-    q(sql`SELECT coalesce(sum(value),0) AS total FROM stock_balances`),
-    q(sql`SELECT it.id, it.name, it.pcs_per_carton, it.reorder_level, coalesce(sum(sb.qty),0)::int AS qty FROM items it
+  const openInv = sql`(SELECT coalesce(sum(amount), 0) FROM party_ledger WHERE against_type = 'sales_invoice' AND against_id = i.id)`;
+  const openBill = sql`(SELECT coalesce(sum(amount), 0) FROM party_ledger WHERE against_type = 'purchase_bill' AND against_id = b.id)`;
+  const [daily, [k], [ar], aging, low, overdue, topSp, topItems, [todo]] = await Promise.all([
+    // Sales and cash collected per day, last 30 days (days with nothing still appear).
+    q(sql`SELECT g.day::date::text AS day,
+        coalesce((SELECT sum(total) FROM sales_invoices WHERE status = 'submitted' AND date = g.day::date), 0) AS sales,
+        coalesce((SELECT sum(amount) FROM receipts WHERE status = 'submitted' AND date = g.day::date), 0) AS collected
+      FROM generate_series(${d}::date - 29, ${d}::date, interval '1 day') g(day) ORDER BY 1`),
+    // Headline numbers. "Last month to date" = same number of days, for a fair comparison.
+    q(sql`SELECT
+        (SELECT coalesce(sum(total), 0) FROM sales_invoices WHERE status = 'submitted' AND date = ${d}) AS sales_today,
+        (SELECT count(*)::int FROM sales_invoices WHERE status = 'submitted' AND date = ${d}) AS invoices_today,
+        (SELECT coalesce(sum(total), 0) FROM sales_invoices WHERE status = 'submitted' AND date = ${d}::date - 1) AS sales_yesterday,
+        (SELECT coalesce(sum(total), 0) FROM sales_invoices WHERE status = 'submitted' AND date >= date_trunc('month', ${d}::date) AND date <= ${d}) AS sales_month,
+        (SELECT coalesce(sum(total - cost), 0) FROM sales_invoices WHERE status = 'submitted' AND date >= date_trunc('month', ${d}::date) AND date <= ${d}) AS margin_month,
+        (SELECT coalesce(sum(total), 0) FROM sales_invoices WHERE status = 'submitted'
+          AND date >= (date_trunc('month', ${d}::date) - interval '1 month')::date
+          AND date <= (date_trunc('month', ${d}::date) - interval '1 month')::date + (${d}::date - date_trunc('month', ${d}::date)::date)) AS sales_last_mtd,
+        (SELECT coalesce(sum(amount), 0) FROM receipts WHERE status = 'submitted' AND date = ${d}) AS collected_today,
+        (SELECT coalesce(sum(amount), 0) FROM receipts WHERE status = 'submitted' AND date >= date_trunc('month', ${d}::date) AND date <= ${d}) AS collected_month,
+        (SELECT coalesce(sum(amount), 0) FROM party_ledger WHERE party_type = 'supplier') AS payable,
+        (SELECT coalesce(sum(${openBill}), 0) FROM purchase_bills b WHERE b.status = 'submitted' AND coalesce(b.due_date, b.date) <= ${d}::date + 7) AS payable_due,
+        (SELECT coalesce(sum(value), 0) FROM stock_balances) AS stock_value,
+        (SELECT coalesce(sum(value), 0) FROM stock_balances sb JOIN warehouses w ON w.id = sb.warehouse_id WHERE w.kind = 'van') AS van_value`),
+    q(sql`SELECT coalesce(sum(amount), 0) AS total FROM party_ledger WHERE party_type = 'customer'`),
+    // Receivables by how late (open bills only).
+    q(sql`SELECT
+        coalesce(sum(o) FILTER (WHERE due IS NULL OR due >= ${d}::date), 0) AS not_due,
+        coalesce(sum(o) FILTER (WHERE ${d}::date - due BETWEEN 1 AND 15), 0) AS d1_15,
+        coalesce(sum(o) FILTER (WHERE ${d}::date - due BETWEEN 16 AND 30), 0) AS d16_30,
+        coalesce(sum(o) FILTER (WHERE ${d}::date - due BETWEEN 31 AND 60), 0) AS d31_60,
+        coalesce(sum(o) FILTER (WHERE ${d}::date - due > 60), 0) AS d60_plus
+      FROM (SELECT i.due_date AS due, ${openInv} AS o FROM sales_invoices i WHERE i.status = 'submitted') x WHERE o > 0`),
+    q(sql`SELECT it.id, it.name, it.code, it.pcs_per_carton, it.reorder_level, coalesce(sum(sb.qty),0)::int AS qty FROM items it
       LEFT JOIN stock_balances sb ON sb.item_id = it.id WHERE it.active AND it.reorder_level > 0
-      GROUP BY it.id HAVING coalesce(sum(sb.qty),0) <= it.reorder_level ORDER BY it.name LIMIT 10`),
-    q(sql`SELECT i.id, i.no, c.name AS customer, i.due_date::text, (${d}::date - i.due_date) AS days, x.open FROM sales_invoices i
+      GROUP BY it.id HAVING coalesce(sum(sb.qty),0) <= it.reorder_level ORDER BY coalesce(sum(sb.qty),0)::float / it.reorder_level, it.name LIMIT 6`),
+    q(sql`SELECT i.id, i.no, c.id AS customer_id, c.name AS customer, (${d}::date - i.due_date) AS days, ${openInv} AS open FROM sales_invoices i
       JOIN customers c ON c.id = i.customer_id
-      JOIN LATERAL (SELECT sum(amount) AS open FROM party_ledger WHERE against_type='sales_invoice' AND against_id=i.id) x ON true
-      WHERE i.status='submitted' AND x.open > 0 AND i.due_date < ${d} ORDER BY i.due_date LIMIT 10`),
-    q(sql`SELECT sp.name, coalesce(sum(i.total),0) AS total FROM sales_invoices i JOIN salespersons sp ON sp.id = i.salesperson_id
-      WHERE i.status='submitted' AND i.date >= date_trunc('month', ${d}::date) GROUP BY sp.name ORDER BY 2 DESC LIMIT 5`),
+      WHERE i.status = 'submitted' AND i.due_date < ${d} AND ${openInv} > 0 ORDER BY i.due_date LIMIT 6`),
+    q(sql`SELECT sp.id, sp.name, coalesce(sum(i.total),0) AS total FROM sales_invoices i JOIN salespersons sp ON sp.id = i.salesperson_id
+      WHERE i.status = 'submitted' AND i.date >= date_trunc('month', ${d}::date) GROUP BY sp.id, sp.name ORDER BY 3 DESC LIMIT 5`),
+    q(sql`SELECT it.id, it.name, sum(l.amount) AS total, sum(l.qty)::int AS qty, it.pcs_per_carton FROM invoice_lines l
+      JOIN sales_invoices i ON i.id = l.invoice_id JOIN items it ON it.id = l.item_id
+      WHERE i.status = 'submitted' AND i.date >= date_trunc('month', ${d}::date) GROUP BY it.id ORDER BY 3 DESC LIMIT 5`),
+    // Things waiting for someone.
+    q(sql`SELECT
+        (SELECT count(*)::int FROM sales_orders so WHERE so.status = 'submitted' AND NOT so.closed
+          AND EXISTS (SELECT 1 FROM so_lines l WHERE l.so_id = so.id AND l.invoiced_qty < l.qty)) AS orders_to_deliver,
+        (SELECT count(*)::int FROM purchase_orders p WHERE p.status = 'submitted' AND NOT p.closed
+          AND EXISTS (SELECT 1 FROM po_lines l WHERE l.po_id = p.id AND l.received_qty < l.qty)) AS pos_to_receive,
+        (SELECT count(*)::int FROM grns g WHERE g.status = 'submitted'
+          AND EXISTS (SELECT 1 FROM grn_lines l WHERE l.grn_id = g.id AND l.billed_qty < l.qty)) AS grns_to_bill,
+        (SELECT count(*)::int FROM purchase_bills b WHERE b.status = 'submitted' AND ${openBill} > 0 AND coalesce(b.due_date, b.date) <= ${d}::date + 7) AS bills_due,
+        (SELECT count(*)::int FROM sales_invoices i WHERE i.status = 'submitted' AND i.due_date < ${d} AND ${openInv} > 0) AS invoices_overdue,
+        (SELECT count(*)::int FROM batch_balances bb JOIN batches bt ON bt.id = bb.batch_id
+          WHERE bb.qty > 0 AND bt.expiry_date IS NOT NULL AND bt.expiry_date <= ${d}::date + 30) AS batches_expiring,
+        (SELECT count(*)::int FROM (SELECT it.id FROM items it LEFT JOIN stock_balances sb ON sb.item_id = it.id
+          WHERE it.active AND it.reorder_level > 0 GROUP BY it.id HAVING coalesce(sum(sb.qty),0) <= it.reorder_level) z) AS low_items,
+        (SELECT count(*)::int FROM customers c WHERE c.credit_limit IS NOT NULL AND c.credit_limit > 0
+          AND (SELECT coalesce(sum(amount),0) FROM party_ledger WHERE party_type = 'customer' AND party_id = c.id) > c.credit_limit) AS over_limit,
+        ((SELECT count(*) FROM sales_orders WHERE status = 'draft') + (SELECT count(*) FROM sales_invoices WHERE status = 'draft')
+          + (SELECT count(*) FROM receipts WHERE status = 'draft') + (SELECT count(*) FROM purchase_orders WHERE status = 'draft')
+          + (SELECT count(*) FROM grns WHERE status = 'draft') + (SELECT count(*) FROM purchase_bills WHERE status = 'draft')
+          + (SELECT count(*) FROM supplier_payments WHERE status = 'draft') + (SELECT count(*) FROM sales_returns WHERE status = 'draft')
+          + (SELECT count(*) FROM stock_transfers WHERE status = 'draft') + (SELECT count(*) FROM stock_adjustments WHERE status = 'draft'))::int AS drafts`),
   ]);
+  const a = aging[0] ?? {};
   return {
-    salesToday: n(sales.total),
-    invoicesToday: Number(sales.n),
-    collectedToday: n(coll.total),
+    today: d,
+    daily: daily.map((r) => ({ day: String(r.day), sales: n(r.sales), collected: n(r.collected) })),
+    salesToday: n(k.sales_today),
+    invoicesToday: Number(k.invoices_today),
+    salesYesterday: n(k.sales_yesterday),
+    salesMonth: n(k.sales_month),
+    marginMonth: n(k.margin_month),
+    salesLastMtd: n(k.sales_last_mtd),
+    collectedToday: n(k.collected_today),
+    collectedMonth: n(k.collected_month),
     receivable: n(ar.total),
-    payable: n(ap.total),
-    stockValue: n(stock.total),
-    low: low.map((r) => ({ id: Number(r.id), name: String(r.name), qty: Number(r.qty), ppc: Number(r.pcs_per_carton), reorder: Number(r.reorder_level) })),
-    overdue: overdue.map((r) => ({ id: Number(r.id), no: String(r.no), customer: String(r.customer), days: Number(r.days), open: n(r.open) })),
-    topSalespeople: topSp.map((r) => ({ name: String(r.name), total: n(r.total) })),
+    payable: n(k.payable),
+    payableDue: n(k.payable_due),
+    stockValue: n(k.stock_value),
+    vanValue: n(k.van_value),
+    aging: { notDue: n(a.not_due), d1_15: n(a.d1_15), d16_30: n(a.d16_30), d31_60: n(a.d31_60), d60_plus: n(a.d60_plus) },
+    low: low.map((r) => ({ id: Number(r.id), name: String(r.name), code: String(r.code), qty: Number(r.qty), ppc: Number(r.pcs_per_carton), reorder: Number(r.reorder_level) })),
+    overdue: overdue.map((r) => ({ id: Number(r.id), no: String(r.no), customerId: Number(r.customer_id), customer: String(r.customer), days: Number(r.days), open: n(r.open) })),
+    topSalespeople: topSp.map((r) => ({ id: Number(r.id), name: String(r.name), total: n(r.total) })),
+    topItems: topItems.map((r) => ({ id: Number(r.id), name: String(r.name), total: n(r.total), qty: Number(r.qty), ppc: Number(r.pcs_per_carton) })),
+    todo: {
+      ordersToDeliver: Number(todo.orders_to_deliver),
+      posToReceive: Number(todo.pos_to_receive),
+      grnsToBill: Number(todo.grns_to_bill),
+      billsDue: Number(todo.bills_due),
+      invoicesOverdue: Number(todo.invoices_overdue),
+      batchesExpiring: Number(todo.batches_expiring),
+      lowItems: Number(todo.low_items),
+      overLimit: Number(todo.over_limit),
+      drafts: Number(todo.drafts),
+    },
   };
 }
 
 export async function stockReport() {
-  const rows = await q(sql`SELECT it.id, it.code, it.name, it.pcs_per_carton, it.reorder_level, w.name AS warehouse, sb.qty, sb.value, sb.valuation_rate,
+  const rows = await q(sql`SELECT it.id, it.code, it.name, it.pcs_per_carton, it.reorder_level, w.id AS warehouse_id, w.name AS warehouse, w.kind AS place_kind, sb.qty, sb.value, sb.valuation_rate,
       coalesce((SELECT sum(greatest(sl.qty - sl.invoiced_qty, 0)) FROM so_lines sl JOIN sales_orders so ON so.id = sl.so_id
         WHERE sl.item_id = it.id AND so.warehouse_id = sb.warehouse_id AND so.status='submitted' AND NOT so.closed), 0)::int AS ordered_by_shops
     FROM stock_balances sb JOIN items it ON it.id = sb.item_id JOIN warehouses w ON w.id = sb.warehouse_id
     WHERE sb.qty <> 0 OR EXISTS (SELECT 1 FROM so_lines sl WHERE sl.item_id = it.id)
     ORDER BY it.name, w.name`);
-  const batches = await q(sql`SELECT it.name AS item, it.pcs_per_carton, w.name AS warehouse, b.batch_no, b.expiry_date::text, bb.qty,
+  const batches = await q(sql`SELECT b.id AS batch_id, it.id AS item_id, it.code, it.name AS item, it.pcs_per_carton, w.id AS warehouse_id, w.name AS warehouse, w.kind AS place_kind, b.batch_no, b.expiry_date::text, bb.qty,
       (b.expiry_date - ${today()}::date) AS days_left
     FROM batch_balances bb JOIN batches b ON b.id = bb.batch_id JOIN items it ON it.id = bb.item_id JOIN warehouses w ON w.id = bb.warehouse_id
     WHERE bb.qty > 0 ORDER BY b.expiry_date NULLS LAST, it.name`);
   return { rows, batches };
 }
 
-export async function stockLedgerReport(itemId?: number) {
-  return q(sql`SELECT sl.id, sl.posted_at, it.name AS item, it.pcs_per_carton, w.name AS warehouse, b.batch_no, sl.qty, sl.rate, sl.value_change,
-      sl.qty_after, sl.valuation_rate_after, sl.voucher_type, sl.voucher_id, sl.reverses_id
-    FROM stock_ledger sl JOIN items it ON it.id = sl.item_id JOIN warehouses w ON w.id = sl.warehouse_id LEFT JOIN batches b ON b.id = sl.batch_id
-    ${itemId ? sql`WHERE sl.item_id = ${itemId}` : sql``}
-    ORDER BY sl.id DESC LIMIT 500`);
+export type StockLedgerFilter = {
+  itemId?: number;
+  warehouseId?: number;
+  from?: string;
+  to?: string;
+  /** voucher type, e.g. "grn" */
+  type?: string;
+  dir?: "in" | "out";
+  page?: number;
+  pageSize?: number;
+};
+
+/**
+ * Stock movements with their document no. and date.
+ * `byType` totals use item / place / dates only, so chips and cards can show counts for every type.
+ */
+export async function stockLedgerReport(f: StockLedgerFilter = {}) {
+  const pageSize = f.pageSize ?? 50;
+  const page = Math.max(1, f.page ?? 1);
+  const base: SQL[] = [sql`true`];
+  if (f.itemId) base.push(sql`x.item_id = ${f.itemId}`);
+  if (f.warehouseId) base.push(sql`x.warehouse_id = ${f.warehouseId}`);
+  if (f.from) base.push(sql`x.doc_date >= ${f.from}::date`);
+  if (f.to) base.push(sql`x.doc_date <= ${f.to}::date`);
+  const rowsWhere = [...base];
+  if (f.type) rowsWhere.push(sql`x.voucher_type = ${f.type}`);
+  if (f.dir === "in") rowsWhere.push(sql`x.qty > 0`);
+  if (f.dir === "out") rowsWhere.push(sql`x.qty < 0`);
+  const x = sql`WITH x AS (
+      SELECT sl.id, sl.posted_at, sl.item_id, sl.warehouse_id, it.name AS item, it.code, it.pcs_per_carton, w.name AS warehouse, w.kind AS place_kind,
+        b.batch_no, sl.qty, sl.rate, sl.value_change, sl.qty_after, sl.valuation_rate_after, sl.voucher_type, sl.voucher_id, sl.reverses_id,
+        coalesce(g.no, si.no, sr.no, st.no, sa.no) AS doc_no,
+        coalesce(g.date, si.date, sr.date, st.date, sa.date, sl.posted_at::date)::text AS doc_date,
+        coalesce(su.name, cu.name, cr.name) AS party
+      FROM stock_ledger sl
+      JOIN items it ON it.id = sl.item_id
+      JOIN warehouses w ON w.id = sl.warehouse_id
+      LEFT JOIN batches b ON b.id = sl.batch_id
+      LEFT JOIN grns g ON sl.voucher_type = 'grn' AND g.id = sl.voucher_id
+      LEFT JOIN suppliers su ON su.id = g.supplier_id
+      LEFT JOIN sales_invoices si ON sl.voucher_type = 'sales_invoice' AND si.id = sl.voucher_id
+      LEFT JOIN customers cu ON cu.id = si.customer_id
+      LEFT JOIN sales_returns sr ON sl.voucher_type = 'sales_return' AND sr.id = sl.voucher_id
+      LEFT JOIN customers cr ON cr.id = sr.customer_id
+      LEFT JOIN stock_transfers st ON sl.voucher_type = 'stock_transfer' AND st.id = sl.voucher_id
+      LEFT JOIN stock_adjustments sa ON sl.voucher_type = 'stock_adjustment' AND sa.id = sl.voucher_id
+    )`;
+  const [rows, [{ total }], byType, balance] = await Promise.all([
+    q(sql`${x} SELECT * FROM x WHERE ${sql.join(rowsWhere, sql` AND `)} ORDER BY x.id DESC LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`),
+    q<{ total: number }>(sql`${x} SELECT count(*)::int AS total FROM x WHERE ${sql.join(rowsWhere, sql` AND `)}`),
+    q(sql`${x} SELECT x.voucher_type, count(*)::int AS moves,
+        coalesce(sum(x.qty) FILTER (WHERE x.qty > 0), 0)::int AS in_qty, coalesce(sum(-x.qty) FILTER (WHERE x.qty < 0), 0)::int AS out_qty,
+        coalesce(sum(x.value_change) FILTER (WHERE x.qty > 0), 0) AS in_value, coalesce(sum(-x.value_change) FILTER (WHERE x.qty < 0), 0) AS out_value
+      FROM x WHERE ${sql.join(base, sql` AND `)} GROUP BY x.voucher_type`),
+    f.itemId
+      ? q(sql`SELECT coalesce(sum(qty), 0)::int AS qty, coalesce(sum(value), 0) AS value FROM stock_balances
+          WHERE item_id = ${f.itemId} ${f.warehouseId ? sql`AND warehouse_id = ${f.warehouseId}` : sql``}`)
+      : Promise.resolve([]),
+  ]);
+  return { rows, total: Number(total), page, pageSize, byType, balance: balance[0] ?? null };
 }
 
 export async function arAging() {
@@ -351,8 +547,9 @@ export async function arAging() {
       SELECT pl.party_id, pl.against_type, pl.against_id, sum(pl.amount) AS open, min(pl.due_date) AS due
       FROM party_ledger pl WHERE pl.party_type = 'customer' GROUP BY 1, 2, 3 HAVING sum(pl.amount) <> 0
     )
-    SELECT c.id, c.name, t.name AS territory, sp.name AS salesperson, c.credit_limit,
+    SELECT c.id, c.name, c.phone, c.territory_id, c.salesperson_id, t.name AS territory, sp.name AS salesperson, c.credit_limit, c.blocked,
       sum(oi.open) AS total,
+      max(CASE WHEN oi.open > 0 AND oi.due < ${d}::date THEN ${d}::date - oi.due END) AS days_late,
       sum(CASE WHEN oi.due IS NULL OR oi.due >= ${d}::date THEN oi.open ELSE 0 END) AS not_due,
       sum(CASE WHEN ${d}::date - oi.due BETWEEN 1 AND 15 THEN oi.open ELSE 0 END) AS d1_15,
       sum(CASE WHEN ${d}::date - oi.due BETWEEN 16 AND 30 THEN oi.open ELSE 0 END) AS d16_30,
@@ -365,7 +562,7 @@ export async function arAging() {
 
 export async function salesBySalesperson(from: string, to: string) {
   return q(sql`
-    SELECT coalesce(sp.name, '(none)') AS salesperson, count(DISTINCT i.id)::int AS invoices, count(DISTINCT i.customer_id)::int AS shops,
+    SELECT i.salesperson_id, coalesce(sp.name, '(none)') AS salesperson, count(DISTINCT i.id)::int AS invoices, count(DISTINCT i.customer_id)::int AS shops,
       sum(i.total) AS sales, sum(i.cost) AS cost, sum(i.total) - sum(i.cost) AS margin,
       coalesce((SELECT sum(r.total) FROM sales_returns r JOIN sales_invoices ii ON ii.id = r.invoice_id
         WHERE r.status='submitted' AND r.date BETWEEN ${from}::date AND ${to}::date AND ii.salesperson_id IS NOT DISTINCT FROM i.salesperson_id), 0) AS returns,
@@ -392,23 +589,188 @@ export async function customerStatement(customerId: number) {
   return { customer: cust, entries, credit };
 }
 
+/**
+ * Credit ledger (khata) for one customer: one row per document, running balance,
+ * open bills with what was paid against each, and ageing of what is still owed.
+ * Positive amounts = customer owes more (bills); negative = paid / returned.
+ */
+export async function customerLedger(customerId: number) {
+  await connection();
+  const d = today();
+  const [cust] = await q(sql`SELECT c.*, t.name AS territory, sp.name AS salesperson FROM customers c
+    LEFT JOIN territories t ON t.id = c.territory_id LEFT JOIN salespersons sp ON sp.id = c.salesperson_id WHERE c.id = ${customerId}`);
+  if (!cust) return null;
+  const [entries, bills, credit] = await Promise.all([
+    q(sql`
+      WITH g AS (
+        SELECT pl.voucher_type, pl.voucher_id, (pl.reverses_id IS NOT NULL) AS is_reversal, min(pl.id) AS first_id, min(pl.date)::text AS date,
+          sum(pl.amount) AS amount,
+          array_remove(array_agg(DISTINCT CASE WHEN pl.against_type = 'sales_invoice' AND NOT (pl.voucher_type = 'sales_invoice' AND pl.voucher_id = pl.against_id)
+            THEN pl.against_id END), NULL) AS against_ids
+        FROM party_ledger pl WHERE pl.party_type = 'customer' AND pl.party_id = ${customerId}
+        GROUP BY 1, 2, 3
+      )
+      SELECT g.voucher_type, g.voucher_id, g.is_reversal, g.first_id, g.date, g.amount,
+        sum(g.amount) OVER (ORDER BY g.first_id) AS running,
+        CASE g.voucher_type WHEN 'sales_invoice' THEN si.no WHEN 'receipt' THEN r.no WHEN 'sales_return' THEN sr.no END AS no,
+        si.due_date::text AS due_date, r.method, r.reference, rsi.no AS return_for,
+        (SELECT string_agg(x.no, ', ' ORDER BY x.no) FROM sales_invoices x WHERE x.id = ANY(g.against_ids)) AS applied_to
+      FROM g
+      LEFT JOIN sales_invoices si ON g.voucher_type = 'sales_invoice' AND si.id = g.voucher_id
+      LEFT JOIN receipts r ON g.voucher_type = 'receipt' AND r.id = g.voucher_id
+      LEFT JOIN sales_returns sr ON g.voucher_type = 'sales_return' AND sr.id = g.voucher_id
+      LEFT JOIN sales_invoices rsi ON rsi.id = sr.invoice_id
+      ORDER BY g.first_id`),
+    q(sql`SELECT i.id, i.no, i.date::text, i.due_date::text, i.total, x.open, (${d}::date - i.due_date) AS days_late
+      FROM sales_invoices i
+      JOIN LATERAL (SELECT coalesce(sum(amount), 0) AS open FROM party_ledger WHERE against_type = 'sales_invoice' AND against_id = i.id) x ON true
+      WHERE i.customer_id = ${customerId} AND i.status = 'submitted' AND x.open > 0
+      ORDER BY i.due_date NULLS LAST, i.id`),
+    creditStatus(db, customerId),
+  ]);
+  return {
+    customer: cust,
+    credit,
+    entries: entries.map((e) => ({
+      key: `${String(e.voucher_type)}-${String(e.voucher_id)}-${e.is_reversal ? "r" : "o"}`,
+      type: String(e.voucher_type),
+      id: Number(e.voucher_id),
+      no: String(e.no ?? ""),
+      date: String(e.date),
+      amount: n(e.amount),
+      running: n(e.running),
+      reversal: Boolean(e.is_reversal),
+      dueDate: (e.due_date as string | null) ?? null,
+      method: (e.method as string | null) ?? null,
+      reference: (e.reference as string | null) ?? null,
+      returnFor: (e.return_for as string | null) ?? null,
+      appliedTo: (e.applied_to as string | null) ?? null,
+    })),
+    bills: bills.map((b) => ({
+      id: Number(b.id),
+      no: String(b.no),
+      date: String(b.date),
+      dueDate: (b.due_date as string | null) ?? null,
+      total: n(b.total),
+      open: n(b.open),
+      daysLate: b.days_late === null ? null : Number(b.days_late),
+    })),
+  };
+}
+
+/**
+ * Free goods given by suppliers under schemes: what was received free on each GRN,
+ * and what was promised on open purchase orders but not received yet.
+ */
+export async function freeGoodsReport() {
+  await connection();
+  const [received, pending] = await Promise.all([
+    q(sql`SELECT gl.id, g.id AS grn_id, g.no AS grn_no, g.date::text, p.id AS po_id, p.no AS po_no, s.id AS supplier_id, s.name AS supplier,
+        it.id AS item_id, it.code, it.name AS item, it.pcs_per_carton, it.sell_rate, w.name AS warehouse, b.batch_no,
+        gl.qty, gl.free_qty, gl.rate, gl.amount
+      FROM grn_lines gl JOIN grns g ON g.id = gl.grn_id JOIN suppliers s ON s.id = g.supplier_id JOIN items it ON it.id = gl.item_id
+      JOIN warehouses w ON w.id = g.warehouse_id LEFT JOIN purchase_orders p ON p.id = g.po_id LEFT JOIN batches b ON b.id = gl.batch_id
+      WHERE gl.free_qty > 0 AND g.status = 'submitted'
+      ORDER BY g.date DESC, g.id DESC, gl.id`),
+    q(sql`SELECT pl.id, p.id AS po_id, p.no AS po_no, p.date::text, s.name AS supplier, it.name AS item, it.code, it.pcs_per_carton, pl.rate,
+        pl.free_qty, coalesce((SELECT sum(gl.free_qty) FROM grn_lines gl JOIN grns g ON g.id = gl.grn_id
+          WHERE gl.po_line_id = pl.id AND g.status = 'submitted'), 0)::int AS free_received
+      FROM po_lines pl JOIN purchase_orders p ON p.id = pl.po_id JOIN suppliers s ON s.id = p.supplier_id JOIN items it ON it.id = pl.item_id
+      WHERE pl.free_qty > 0 AND p.status = 'submitted' AND NOT p.closed
+      ORDER BY p.date, p.id, pl.id`),
+  ]);
+  return {
+    received: received.map((r) => ({
+      id: Number(r.id),
+      grnId: Number(r.grn_id),
+      grnNo: String(r.grn_no),
+      date: String(r.date),
+      poId: r.po_id === null ? null : Number(r.po_id),
+      poNo: (r.po_no as string | null) ?? null,
+      supplierId: Number(r.supplier_id),
+      supplier: String(r.supplier),
+      itemId: Number(r.item_id),
+      code: String(r.code),
+      item: String(r.item),
+      ppc: Number(r.pcs_per_carton) || 1,
+      sellRate: n(r.sell_rate),
+      warehouse: String(r.warehouse),
+      batch: (r.batch_no as string | null) ?? null,
+      paidQty: Number(r.qty),
+      freeQty: Number(r.free_qty),
+      rate: n(r.rate),
+      amount: n(r.amount),
+    })),
+    pending: pending
+      .map((r) => ({
+        id: Number(r.id),
+        poId: Number(r.po_id),
+        poNo: String(r.po_no),
+        date: String(r.date),
+        supplier: String(r.supplier),
+        item: String(r.item),
+        code: String(r.code),
+        ppc: Number(r.pcs_per_carton) || 1,
+        rate: n(r.rate),
+        promised: Number(r.free_qty),
+        received: Number(r.free_received),
+      }))
+      .filter((r) => r.promised > r.received),
+  };
+}
+
 export async function mastersList(kind: string) {
   switch (kind) {
     case "customers":
       return q(sql`SELECT c.*, t.name AS territory, sp.name AS salesperson,
-          (SELECT coalesce(sum(amount),0) FROM party_ledger WHERE party_type='customer' AND party_id=c.id) AS balance
-        FROM customers c LEFT JOIN territories t ON t.id = c.territory_id LEFT JOIN salespersons sp ON sp.id = c.salesperson_id ORDER BY c.name`);
+          (SELECT coalesce(sum(amount),0) FROM party_ledger WHERE party_type='customer' AND party_id=c.id) AS balance,
+          od.overdue, od.days_late,
+          (SELECT max(i.date)::text FROM sales_invoices i WHERE i.customer_id = c.id AND i.status = 'submitted') AS last_sale
+        FROM customers c LEFT JOIN territories t ON t.id = c.territory_id LEFT JOIN salespersons sp ON sp.id = c.salesperson_id
+        LEFT JOIN LATERAL (
+          SELECT coalesce(sum(o.open), 0) AS overdue, max(current_date - i.due_date) AS days_late
+          FROM sales_invoices i
+          JOIN LATERAL (SELECT coalesce(sum(amount), 0) AS open FROM party_ledger WHERE against_type = 'sales_invoice' AND against_id = i.id) o ON true
+          WHERE i.customer_id = c.id AND i.status = 'submitted' AND o.open > 0 AND i.due_date < current_date
+        ) od ON true
+        ORDER BY c.name`);
     case "items":
-      return q(sql`SELECT it.*, coalesce((SELECT sum(qty) FROM stock_balances WHERE item_id = it.id),0)::int AS stock FROM items it ORDER BY it.name`);
+      return q(sql`SELECT it.*, coalesce(sb.qty, 0)::int AS stock, coalesce(sb.value, 0) AS stock_value,
+          (SELECT max(i.date)::text FROM invoice_lines l JOIN sales_invoices i ON i.id = l.invoice_id WHERE l.item_id = it.id AND i.status = 'submitted') AS last_sale,
+          (SELECT coalesce(sum(l.qty), 0)::int FROM invoice_lines l JOIN sales_invoices i ON i.id = l.invoice_id
+            WHERE l.item_id = it.id AND i.status = 'submitted' AND i.date >= current_date - 30) AS sold_30d
+        FROM items it
+        LEFT JOIN (SELECT item_id, sum(qty) AS qty, sum(value) AS value FROM stock_balances GROUP BY item_id) sb ON sb.item_id = it.id
+        ORDER BY it.name`);
     case "suppliers":
-      return q(sql`SELECT s.*, (SELECT coalesce(sum(amount),0) FROM party_ledger WHERE party_type='supplier' AND party_id=s.id) AS balance
+      return q(sql`SELECT s.*, (SELECT coalesce(sum(amount),0) FROM party_ledger WHERE party_type='supplier' AND party_id=s.id) AS balance,
+          (SELECT max(g.date)::text FROM grns g WHERE g.supplier_id = s.id AND g.status = 'submitted') AS last_purchase,
+          (SELECT count(*)::int FROM purchase_orders p WHERE p.supplier_id = s.id AND p.status = 'submitted' AND NOT p.closed
+            AND EXISTS (SELECT 1 FROM po_lines pl WHERE pl.po_id = p.id AND pl.received_qty < pl.qty)) AS open_orders,
+          (SELECT coalesce(sum(b.total), 0) FROM purchase_bills b WHERE b.supplier_id = s.id AND b.status = 'submitted'
+            AND b.date >= date_trunc('month', current_date)) AS bought_month
         FROM suppliers s ORDER BY s.name`);
     case "warehouses":
-      return q(sql`SELECT w.*, coalesce((SELECT sum(value) FROM stock_balances WHERE warehouse_id = w.id),0) AS stock_value FROM warehouses w ORDER BY w.kind, w.name`);
+      return q(sql`SELECT w.*, coalesce(sb.value, 0) AS stock_value, coalesce(sb.pcs, 0)::int AS stock_pcs, coalesce(sb.items, 0)::int AS item_count
+        FROM warehouses w
+        LEFT JOIN (SELECT warehouse_id, sum(value) AS value, sum(qty) AS pcs, count(DISTINCT item_id) FILTER (WHERE qty > 0) AS items
+          FROM stock_balances GROUP BY warehouse_id) sb ON sb.warehouse_id = w.id
+        ORDER BY w.kind, w.name`);
     case "salespersons":
-      return q(sql`SELECT * FROM salespersons ORDER BY name`);
+      return q(sql`SELECT s.*,
+          (SELECT count(*)::int FROM customers c WHERE c.salesperson_id = s.id) AS customer_count,
+          (SELECT coalesce(sum(i.total), 0) FROM sales_invoices i WHERE i.salesperson_id = s.id AND i.status = 'submitted'
+            AND i.date >= date_trunc('month', current_date)) AS sales_month,
+          (SELECT coalesce(sum(pl.amount), 0) FROM party_ledger pl JOIN customers c ON c.id = pl.party_id
+            WHERE pl.party_type = 'customer' AND c.salesperson_id = s.id) AS owed
+        FROM salespersons s ORDER BY s.name`);
     case "territories":
-      return q(sql`SELECT t.*, p.name AS parent FROM territories t LEFT JOIN territories p ON p.id = t.parent_id ORDER BY t.name`);
+      return q(sql`SELECT t.*, p.name AS parent,
+          (SELECT count(*)::int FROM territories x WHERE x.parent_id = t.id) AS sub_count,
+          (SELECT count(*)::int FROM customers c WHERE c.territory_id = t.id) AS customer_count,
+          (SELECT coalesce(sum(pl.amount), 0) FROM party_ledger pl JOIN customers c ON c.id = pl.party_id
+            WHERE pl.party_type = 'customer' AND c.territory_id = t.id) AS owed
+        FROM territories t LEFT JOIN territories p ON p.id = t.parent_id ORDER BY t.name`);
     default:
       return [];
   }

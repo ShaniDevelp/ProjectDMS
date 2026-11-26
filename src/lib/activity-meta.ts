@@ -16,6 +16,7 @@ export const ACTIONS = {
   started: { label: "Started", verb: "started", tone: "blue" },
   file_added: { label: "File attached", verb: "attached a file to", tone: "blue" },
   file_removed: { label: "File removed", verb: "removed a file from", tone: "amber" },
+  cash_pending: { label: "Cash not handed in", verb: "has not handed in cash for", tone: "red" },
 } as const;
 
 export type ActivityAction = keyof typeof ACTIONS;
@@ -66,6 +67,7 @@ export function entityLabel(kind: string) {
 /** Where clicking the notification goes (null once the thing is deleted). */
 export function activityTarget(a: Pick<Activity, "action" | "entityKind" | "entityId">): string | null {
   if (a.action === "deleted" || !a.entityId) return null;
+  if (a.action === "cash_pending") return "/deliveries/cash";
   if (a.entityKind === "delivery") return "/deliveries";
   if (isDocKind(a.entityKind)) return docHref(a.entityKind as DocKind, a.entityId);
   if (a.entityKind === "customers") return `/customers/${a.entityId}/ledger`;

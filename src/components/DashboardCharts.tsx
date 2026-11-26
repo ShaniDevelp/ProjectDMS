@@ -5,7 +5,9 @@ import { fmtMoney, rsShort } from "@/lib/docs-meta";
 
 /** Chart colours (validated: series-1 blue on the light surface passes contrast + lightness checks). */
 const SERIES = "#2a78d6";
-const GRID = "#e2e8f0";
+/** Grid + axis text follow the theme tokens (light and dark). */
+const GRID = "var(--border)";
+const AXIS = "var(--muted-foreground)";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const dayLabel = (iso: string) => {
@@ -55,7 +57,7 @@ export function SalesColumns({
         {ticks.map((t) => (
           <g key={t}>
             <line x1={padL} x2={W} y1={y(t)} y2={y(t)} stroke={GRID} strokeWidth={1} />
-            <text x={padL - 6} y={y(t) + 4} textAnchor="end" fontSize={11} fill="#64748b">
+            <text x={padL - 6} y={y(t) + 4} textAnchor="end" fontSize={11} fill={AXIS}>
               {rsShort(t)}
             </text>
           </g>
@@ -73,11 +75,12 @@ export function SalesColumns({
                   d={`M${x},${padT + plotH} V${top + r} Q${x},${top} ${x + r},${top} H${x + barW - r} Q${x + barW},${top} ${x + barW},${top + r} V${padT + plotH} Z`}
                   fill={SERIES}
                   opacity={dim ? 0.35 : 1}
+                  style={{ transition: "opacity 150ms ease" }}
                 />
               )}
               {/* x labels: every 7th day + today */}
               {((i % 7 === 0 && i < data.length - 4) || i === data.length - 1) && (
-                <text x={i === data.length - 1 ? x + barW : x + barW / 2} y={H - 6} textAnchor={i === data.length - 1 ? "end" : "middle"} fontSize={11} fill="#64748b">
+                <text x={i === data.length - 1 ? x + barW : x + barW / 2} y={H - 6} textAnchor={i === data.length - 1 ? "end" : "middle"} fontSize={11} fill={AXIS}>
                   {i === data.length - 1 ? "Today" : dayLabel(d.day)}
                 </text>
               )}
@@ -86,21 +89,21 @@ export function SalesColumns({
             </g>
           );
         })}
-        {hover !== null && <line x1={padL + hover * slot + slot / 2} x2={padL + hover * slot + slot / 2} y1={padT} y2={padT + plotH} stroke="#94a3b8" strokeDasharray="3 3" pointerEvents="none" />}
+        {hover !== null && <line x1={padL + hover * slot + slot / 2} x2={padL + hover * slot + slot / 2} y1={padT} y2={padT + plotH} stroke={AXIS} strokeOpacity={0.6} strokeDasharray="3 3" pointerEvents="none" />}
       </svg>
       {h && (
         <div
-          className="pointer-events-none absolute top-1 z-10 -translate-x-1/2 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs shadow-md"
-          style={{ left: `${((padL + hover! * slot + slot / 2) / W) * 100}%` }}
+          className="pointer-events-none absolute top-1 z-10 -translate-x-1/2 animate-in rounded-lg border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-lg fade-in-0 zoom-in-95"
+          style={{ left: `${Math.min(88, Math.max(12, ((padL + hover! * slot + slot / 2) / W) * 100))}%` }}
         >
-          <div className="font-medium text-slate-900">{dayLabel(h.day)}</div>
-          <div className="flex items-center gap-1.5 text-slate-600">
-            <span className="h-2 w-2 rounded-sm" style={{ background: SERIES }} />
-            {labels.main} <b className="ml-auto pl-3 tabular-nums text-slate-900">{fmtMoney(h.sales)}</b>
+          <div className="mb-1 font-medium">{dayLabel(h.day)}</div>
+          <div className="flex items-center gap-1.5 text-muted-foreground">
+            <span className="size-2 rounded-sm" style={{ background: SERIES }} />
+            {labels.main} <b className="ml-auto pl-3 tabular-nums text-foreground">{fmtMoney(h.sales)}</b>
           </div>
-          <div className="flex items-center gap-1.5 text-slate-600">
-            <span className="h-2 w-2" />
-            {labels.other} <b className="ml-auto pl-3 tabular-nums text-slate-900">{fmtMoney(h.collected)}</b>
+          <div className="flex items-center gap-1.5 text-muted-foreground">
+            <span className="size-2 rounded-sm border" />
+            {labels.other} <b className="ml-auto pl-3 tabular-nums text-foreground">{fmtMoney(h.collected)}</b>
           </div>
         </div>
       )}

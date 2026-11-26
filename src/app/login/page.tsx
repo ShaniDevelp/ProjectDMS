@@ -19,7 +19,7 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
       footer={
         <>
           New distributor?{" "}
-          <Link href="/signup" className="font-medium text-sky-700 hover:underline">
+          <Link href="/signup" className="font-medium text-primary underline-offset-4 hover:underline">
             Create an account
           </Link>
         </>

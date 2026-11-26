@@ -2,8 +2,10 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { CircleAlertIcon, Loader2Icon, PlusIcon, XIcon } from "lucide-react";
 import { useCallback, useMemo, useState, useTransition, type ReactNode } from "react";
 import { createDocAction } from "@/app/actions";
+import { toast } from "@/lib/toast";
 import { createRepOrderAction } from "@/app/rep-actions";
 import { DOC_META, docHref, fmtMoney, fmtQty, type DocKind } from "@/lib/docs-meta";
 import type { FormOptions, Prefill } from "@/server/queries";
@@ -367,27 +369,35 @@ export function DocForm({
     if (kind !== "grn" || !itemById.get(l.itemId)?.has_batch || stockOf(l) <= 0) return { no: false, exp: false };
     return { no: !l.batchNo.trim(), exp: !l.expiry };
   };
+  /** Shows the error inline (above the action bar) and as a toast. */
+  const fail = (msg: string) => {
+    setError(msg);
+    toast.error(msg);
+  };
   const save = (submit: boolean) =>
     start(async () => {
       setError(null);
       setTried(true);
       const noBatch = lines.filter((l) => l.itemId && (batchMissing(l).no || batchMissing(l).exp));
       if (noBatch.length)
-        return setError(
+        return fail(
           `Enter the batch no. and expiry date for: ${noBatch.map((l) => itemById.get(l.itemId)?.name).join(", ")}. These items are batch tracked (copy it from the carton).`,
         );
       const bad = lines.find((l) => l.itemId && freeTooMany(l));
-      if (bad) return setError(`${itemById.get(bad.itemId)?.name ?? "An item"}: free pieces (${freeOf(bad)}) can't be more than the total qty (${qtyOf(bad)}) when they are included.`);
+      if (bad) return fail(`${itemById.get(bad.itemId)?.name ?? "An item"}: free pieces (${freeOf(bad)}) can't be more than the total qty (${qtyOf(bad)}) when they are included.`);
       if (rep) {
         const r = await createRepOrderAction(payload());
-        if (!r.ok) return setError(r.error);
+        if (!r.ok) return fail(r.error);
+        toast.success("Order placed");
         return router.push(`/rep/orders/${r.id}?placed=1`);
       }
       const res = await createDocAction(kind, payload(), submit);
-      if (!res.ok && !res.id) return setError(res.error);
+      if (!res.ok && !res.id) return fail(res.error);
       // The document exists now (submitted, or saved as draft): attach the proof files to it.
       const failed = res.id && files.length ? await uploadFiles(kind, res.id, files) : [];
       const msgs = [...(!res.ok ? [res.error] : []), ...(failed.length ? [`Saved, but some files did not upload: ${failed.join("; ")}`] : [])];
+      // With ?err= the document page shows it as a warning toast (Flash); otherwise confirm here.
+      if (!msgs.length) toast.success(submit ? `${meta.title} saved & confirmed` : `${meta.title} saved as draft`);
       router.push(msgs.length ? `${docHref(kind, res.id!)}?err=${encodeURIComponent(msgs.join(" "))}` : docHref(kind, res.id!));
     });
 
@@ -419,14 +429,14 @@ export function DocForm({
         <div className="mb-1 flex items-center justify-between gap-2">
           <label className="label mb-0">{WH_ONLY ? (label ? `${label} warehouse *` : "Warehouse *") : `${label} *`}</label>
           {!WH_ONLY && (
-            <div className="inline-flex rounded-md bg-slate-100 p-0.5 text-[11px] font-medium" role="group" aria-label={`${label}: warehouse or van`}>
+            <div className="inline-flex rounded-md bg-muted p-0.5 text-[11px] font-medium" role="group" aria-label={`${label}: warehouse or van`}>
               {(["godown", "van"] as const).map((x) => (
                 <button
                   key={x}
                   type="button"
                   aria-pressed={t === x}
                   onClick={() => switchType(k, x)}
-                  className={`rounded px-2 py-0.5 ${t === x ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-800"}`}
+                  className={`rounded px-2 py-0.5 transition-colors ${t === x ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"}`}
                 >
                   {x === "van" ? "Van" : "Warehouse"}
                 </button>
@@ -476,7 +486,7 @@ export function DocForm({
   return (
     <div className="space-y-4 pb-24">
       {/* ───── Details ───── */}
-      <section className="rounded-xl border border-slate-200 bg-white shadow-sm">
+      <section className={SECTION}>
         <SectionHead title="Details" hint={fromSource ? `Filled from ${String(ph.sourceNo)}` : "Fields marked * are required"} />
         <div className="grid gap-x-4 gap-y-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
           {meta.party === "customer" && (
@@ -619,27 +629,27 @@ export function DocForm({
         </div>
 
         {showCredit && customer && (
-          <div className={`flex flex-wrap gap-x-6 gap-y-1 border-t px-4 py-2.5 text-xs ${overLimit ? "border-red-100 bg-red-50/60" : "border-slate-100 bg-slate-50/60"}`}>
-            <span className="text-slate-500">
-              Owes now: <b className="text-slate-800">{fmtMoney(customer.balance)}</b>
+          <div className={`flex flex-wrap gap-x-6 gap-y-1 rounded-b-xl border-t px-4 py-2.5 text-xs ${overLimit ? "border-red-100 bg-red-50/60" : "bg-muted/40"}`}>
+            <span className="text-muted-foreground">
+              Owes now: <b className="text-foreground">{fmtMoney(customer.balance)}</b>
             </span>
-            <span className="text-slate-500">
-              Credit limit: <b className="text-slate-800">{customer.credit_limit === null ? "No limit" : fmtMoney(customer.credit_limit)}</b>
+            <span className="text-muted-foreground">
+              Credit limit: <b className="text-foreground">{customer.credit_limit === null ? "No limit" : fmtMoney(customer.credit_limit)}</b>
             </span>
             {customer.credit_limit !== null && (
-              <span className="text-slate-500">
+              <span className="text-muted-foreground">
                 Available: <b className={overLimit ? "text-red-700" : "text-emerald-700"}>{fmtMoney(customer.credit_limit - customer.balance)}</b>
               </span>
             )}
-            <span className="text-slate-500">
-              Credit days: <b className="text-slate-800">{customer.credit_days}</b>
+            <span className="text-muted-foreground">
+              Credit days: <b className="text-foreground">{customer.credit_days}</b>
             </span>
-            {cashOnlyOrder && <span className="text-slate-600">Cash-only shop: no credit. Payment is taken when it is delivered.</span>}
+            {cashOnlyOrder && <span className="text-muted-foreground">Cash-only shop: no credit. Payment is taken when it is delivered.</span>}
             {overLimit && kind !== "receipt" && <span className="font-medium text-red-700">This {meta.title.toLowerCase()} will go over the credit limit.</span>}
           </div>
         )}
         {(kind === "receipt" || kind === "supplier_payment") && (
-          <p className="border-t border-slate-100 px-4 py-2.5 text-xs text-slate-500">
+          <p className="border-t px-4 py-2.5 text-xs text-muted-foreground">
             {ph.invoiceId || ph.billId
               ? `Applied to ${String(ph.sourceNo)} (open ${fmtMoney(Number(ph.amount))}). Any extra stays as advance.`
               : "Applied automatically to the oldest due bills first. Any extra stays as advance."}
@@ -649,27 +659,27 @@ export function DocForm({
 
       {/* ───── Lines ───── */}
       {cfg.lines && (
-        <section className="rounded-xl border border-slate-200 bg-white shadow-sm">
+        <section className={SECTION}>
           <SectionHead
             title={`Items${usedLines.length ? ` (${usedLines.length})` : ""}`}
             hint="Enter cartons + loose pieces. Qty and amount are worked out for you."
             action={
               !cfg.fixed && (
-                <button type="button" className="btn" onClick={() => setLines((ls) => [...ls, blankLine()])}>
-                  + Add item
+                <button type="button" className="btn shrink-0" onClick={() => setLines((ls) => [...ls, blankLine()])}>
+                  <PlusIcon className="size-4" /> Add item
                 </button>
               )
             }
           />
           {rep ? (
-            <ul className="divide-y divide-slate-100">
+            <ul className="divide-y">
               {lines.map((l, idx) => {
                 const it = itemById.get(l.itemId);
                 const q = qtyOf(l);
                 return (
                   <li key={l.key} className="space-y-3 px-4 py-3">
                     <div className="flex items-start gap-2">
-                      <span className="mt-2 w-4 shrink-0 text-xs tabular-nums text-slate-400">{idx + 1}</span>
+                      <span className="mt-2.5 w-4 shrink-0 text-xs tabular-nums text-muted-foreground">{idx + 1}</span>
                       <select
                         className="input py-2.5 text-base sm:text-sm"
                         aria-label="Item"
@@ -686,11 +696,11 @@ export function DocForm({
                       {lines.length > 1 && (
                         <button
                           type="button"
-                          className="rounded-md p-2 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                          className="rounded-md p-2.5 text-muted-foreground transition-colors hover:bg-red-50 hover:text-red-600"
                           aria-label="Remove item"
                           onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))}
                         >
-                          ✕
+                          <XIcon className="size-4" />
                         </button>
                       )}
                     </div>
@@ -720,12 +730,12 @@ export function DocForm({
                             onChange={(e) => patch(l.key, { pcs: e.target.value.replace(/\D/g, "") })}
                           />
                         </label>
-                        <div className="col-span-2 flex items-center justify-between rounded-md bg-slate-50 px-3 py-2 text-sm">
-                          <span className="text-slate-500">
-                            {q ? <b className="text-slate-800">{fmtQty(q, it.pcs_per_carton)}</b> : "No quantity yet"}
+                        <div className="col-span-2 flex items-center justify-between rounded-lg bg-muted/60 px-3 py-2 text-sm">
+                          <span className="text-muted-foreground">
+                            {q ? <b className="text-foreground">{fmtQty(q, it.pcs_per_carton)}</b> : "No quantity yet"}
                             {Number(l.rate) > 0 && <span className="ml-1 text-xs">× {fmtMoney(Number(l.rate))}/pc</span>}
                           </span>
-                          <b className="tabular-nums text-slate-900">{amountOf(l) ? fmtMoney(amountOf(l)) : "—"}</b>
+                          <b className="tabular-nums text-foreground">{amountOf(l) ? fmtMoney(amountOf(l)) : "—"}</b>
                         </div>
                       </div>
                     )}
@@ -770,7 +780,7 @@ export function DocForm({
                   const showStock = !rep && avail !== null && kind !== "purchase_order" && kind !== "grn";
                   return (
                     <tr key={l.key} className="group">
-                      <td className="pt-3.5 text-xs tabular-nums text-slate-400">{idx + 1}</td>
+                      <td className="pt-3.5 text-xs tabular-nums text-muted-foreground">{idx + 1}</td>
                       <td>
                         <select
                           className="input"
@@ -840,7 +850,7 @@ export function DocForm({
                             onChange={(e) => patch(l.key, { free: e.target.value.replace(/\D/g, "") })}
                           />
                           {freeOf(l) > 0 && (
-                            <div className="mt-1 grid grid-cols-2 overflow-hidden rounded-md border border-slate-200 text-[11px] font-medium" role="radiogroup" aria-label="Free pieces are">
+                            <div className="mt-1 grid grid-cols-2 overflow-hidden rounded-md border text-[11px] font-medium" role="radiogroup" aria-label="Free pieces are">
                               {(
                                 [
                                   ["extra", "Extra", "On top of the qty: you get more pieces, pay for the full qty."],
@@ -854,7 +864,7 @@ export function DocForm({
                                   aria-checked={l.freeMode === m}
                                   title={tip}
                                   onClick={() => patch(l.key, { freeMode: m })}
-                                  className={`px-1 py-1 ${l.freeMode === m ? "bg-emerald-600 text-white" : "bg-white text-slate-600 hover:bg-slate-50"}`}
+                                  className={`px-1 py-1 transition-colors ${l.freeMode === m ? "bg-emerald-600 text-white" : "bg-background text-muted-foreground hover:bg-muted"}`}
                                 >
                                   {label}
                                 </button>
@@ -885,7 +895,7 @@ export function DocForm({
                             onChange={(e) => patch(l.key, { rate: e.target.value })}
                           />
                           {it && it.pcs_per_carton > 1 && Number(l.rate) > 0 && (
-                            <div className="mt-1 text-right text-xs text-slate-500">{fmtMoney(Number(l.rate) * it.pcs_per_carton)}/ctn</div>
+                            <div className="mt-1 text-right text-xs text-muted-foreground">{fmtMoney(Number(l.rate) * it.pcs_per_carton)}/ctn</div>
                           )}
                         </td>
                       )}
@@ -911,12 +921,12 @@ export function DocForm({
                                   onChange={(e) => patch(l.key, { expiry: e.target.value })}
                                 />
                               </div>
-                              <div className={`mt-1 text-xs ${tried && (batchMissing(l).no || batchMissing(l).exp) ? "font-medium text-red-600" : "text-slate-400"}`}>
+                              <div className={`mt-1 text-xs ${tried && (batchMissing(l).no || batchMissing(l).exp) ? "font-medium text-red-600" : "text-muted-foreground"}`}>
                                 {tried && (batchMissing(l).no || batchMissing(l).exp) ? "Batch no. and expiry are required" : "Required · from the carton"}
                               </div>
                             </div>
                           ) : (
-                            <span className="text-xs text-slate-400">{it?.has_batch ? "auto (first expiry)" : "—"}</span>
+                            <span className="text-xs text-muted-foreground">{it?.has_batch ? "auto (first expiry)" : "—"}</span>
                           )}
                         </td>
                       )}
@@ -928,41 +938,42 @@ export function DocForm({
                           </select>
                         </td>
                       )}
-                      <td className={`num whitespace-nowrap pt-3.5 ${short ? "font-semibold text-red-600" : "text-slate-700"}`}>
-                        {q ? (it ? fmtQty(q, it.pcs_per_carton) : q) : <span className="text-slate-300">—</span>}
+                      <td className={`num whitespace-nowrap pt-3.5 ${short ? "font-semibold text-red-600" : "text-foreground"}`}>
+                        {q ? (it ? fmtQty(q, it.pcs_per_carton) : q) : <span className="text-muted-foreground/50">—</span>}
                         {freeOf(l) > 0 &&
                           (freeTooMany(l) ? (
                             <div className="text-xs font-semibold text-red-600">free is more than qty</div>
                           ) : l.freeMode === "included" ? (
                             <div className="mt-0.5 text-xs leading-snug">
                               <div className="font-medium text-emerald-700">incl. {freeOf(l)} free 🎁</div>
-                              <div className="text-slate-500">pay for {paidOf(l)}</div>
-                              <div className="border-t border-slate-200 font-semibold text-slate-800">{stockOf(l)} pcs in stock</div>
+                              <div className="text-muted-foreground">pay for {paidOf(l)}</div>
+                              <div className="border-t font-semibold text-foreground">{stockOf(l)} pcs in stock</div>
                             </div>
                           ) : (
                             <div className="mt-0.5 text-xs leading-snug">
-                              <div className="text-slate-500">{q} paid</div>
+                              <div className="text-muted-foreground">{q} paid</div>
                               <div className="font-medium text-emerald-700">+ {freeOf(l)} free 🎁</div>
-                              <div className="border-t border-slate-200 font-semibold text-slate-800">= {stockOf(l)} pcs in stock</div>
+                              <div className="border-t font-semibold text-foreground">= {stockOf(l)} pcs in stock</div>
                             </div>
                           ))}
                         {short && <div className="text-xs font-normal">not enough stock</div>}
                       </td>
                       {showRate && (
                         <td className="num whitespace-nowrap pt-3.5 font-medium">
-                          {amountOf(l) ? fmtMoney(amountOf(l)) : <span className="text-slate-300">—</span>}
-                          {freeOf(l) > 0 && !freeTooMany(l) && <div className="text-xs font-normal text-slate-500">for {paidOf(l)} paid pcs only</div>}
+                          {amountOf(l) ? fmtMoney(amountOf(l)) : <span className="text-muted-foreground/50">—</span>}
+                          {freeOf(l) > 0 && !freeTooMany(l) && <div className="text-xs font-normal text-muted-foreground">for {paidOf(l)} paid pcs only</div>}
                         </td>
                       )}
                       {!cfg.fixed && (
                         <td className="pt-3">
                           <button
                             type="button"
-                            className="rounded p-1 text-slate-300 hover:bg-red-50 hover:text-red-600 group-hover:text-slate-500"
+                            className="rounded-md p-1.5 text-muted-foreground/60 transition-colors hover:bg-red-50 hover:text-red-600 group-hover:text-muted-foreground"
                             title="Remove line"
+                            aria-label="Remove line"
                             onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))}
                           >
-                            ✕
+                            <XIcon className="size-4" />
                           </button>
                         </td>
                       )}
@@ -976,10 +987,10 @@ export function DocForm({
           {!cfg.fixed && (
             <button
               type="button"
-              className="w-full border-t border-dashed border-slate-200 px-4 py-2.5 text-left text-sm font-medium text-sky-700 hover:bg-sky-50/50"
+              className="flex w-full items-center gap-1.5 rounded-b-xl border-t border-dashed px-4 py-2.5 text-left text-sm font-medium text-primary transition-colors hover:bg-accent"
               onClick={() => setLines((ls) => [...ls, blankLine()])}
             >
-              + Add another item
+              <PlusIcon className="size-4" /> Add another item
             </button>
           )}
         </section>
@@ -987,13 +998,13 @@ export function DocForm({
 
       {/* ───── Payment (sales invoice): always Pending until delivered ───── */}
       {kind === "sales_invoice" && !rep && (
-        <p className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-2.5 text-sm text-slate-600">
+        <p className="rounded-xl border bg-muted/50 px-4 py-2.5 text-sm text-muted-foreground">
           Payment status will be <b>Pending</b>. Once the delivery man delivers it he records what the shop pays (nothing, part, or all).
         </p>
       )}
       {/* ───── Proof / attachments ───── */}
       {!rep && (
-      <section className="rounded-xl border border-slate-200 bg-white shadow-sm">
+      <section className={SECTION}>
         <SectionHead
           title={`${kind === "receipt" || kind === "supplier_payment" ? "Payment proof" : "Attachments"}${files.length ? ` (${files.length})` : ""}`}
           hint={
@@ -1008,42 +1019,47 @@ export function DocForm({
       </section>
       )}
 
-      {error && <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
+      {error && (
+        <div role="alert" className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          <CircleAlertIcon className="mt-0.5 size-4 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
 
       {/* ───── Sticky action bar ───── */}
-      <div className="no-print sticky bottom-0 z-10 -mx-4 border-t border-slate-200 bg-white/95 px-4 py-3 backdrop-blur md:-mx-8 md:px-8">
+      <div className="no-print sticky bottom-0 z-10 -mx-4 border-t bg-background/95 px-4 py-3 shadow-[0_-4px_12px_-6px_rgb(0_0_0/0.08)] backdrop-blur supports-[backdrop-filter]:bg-background/80 md:-mx-8 md:px-8">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1 text-sm text-slate-500">
+          <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1 text-sm text-muted-foreground">
             {cfg.lines && (
               <span>
                 {usedLines.length} item{usedLines.length === 1 ? "" : "s"} · {totalPcs} {totalFree > 0 ? "paid" : "pcs"}
                 {totalFree > 0 && (
                   <>
                     <span className="ml-1 font-medium text-emerald-700">+ {totalFree} free 🎁</span>
-                    <span className="ml-1 font-semibold text-slate-700">= {totalPcs + totalFree} pcs</span>
+                    <span className="ml-1 font-semibold text-foreground">= {totalPcs + totalFree} pcs</span>
                   </>
                 )}
               </span>
             )}
             {showRate && (
               <span>
-                Total <span className="ml-1 text-lg font-semibold text-slate-900 tabular-nums">{fmtMoney(total)}</span>
+                Total <span className="ml-1 text-lg font-semibold text-foreground tabular-nums">{fmtMoney(total)}</span>
               </span>
             )}
             {noStock && <span className="font-medium text-red-700">Not enough stock: reduce the quantity marked in red to continue.</span>}
             {kind === "sales_invoice" && paidNow > 0 && (
               <span>
                 Paid now <b className="text-emerald-700 tabular-nums">{fmtMoney(paidNow)}</b> · On credit{" "}
-                <b className="text-slate-800 tabular-nums">{fmtMoney(onCredit)}</b>
+                <b className="text-foreground tabular-nums">{fmtMoney(onCredit)}</b>
               </span>
             )}
             {(kind === "receipt" || kind === "supplier_payment") && Number(head.amount) > 0 && (
               <span>
-                Amount <span className="ml-1 text-lg font-semibold text-slate-900 tabular-nums">{fmtMoney(Number(head.amount))}</span>
+                Amount <span className="ml-1 text-lg font-semibold text-foreground tabular-nums">{fmtMoney(Number(head.amount))}</span>
               </span>
             )}
           </div>
-          <div className="flex gap-2">
+          <div className="flex w-full flex-wrap gap-2 sm:w-auto [&>*]:flex-1 sm:[&>*]:flex-none">
             <Link href={listHref} className="btn">
               Cancel
             </Link>
@@ -1053,6 +1069,7 @@ export function DocForm({
               </button>
             )}
             <button type="button" className="btn-primary px-4" disabled={pending || noStock} title={noStock ? "Not enough stock for one or more items" : undefined} onClick={() => save(true)}>
+              {pending && <Loader2Icon className="size-4 animate-spin" />}
               {pending ? "Saving…" : rep ? "Place order" : "Save & Confirm"}
             </button>
           </div>
@@ -1103,12 +1120,15 @@ function Fld({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
+/** Card frame shared by the form's sections. */
+const SECTION = "rounded-xl border bg-card text-card-foreground shadow-xs";
+
 function SectionHead({ title, hint, action }: { title: string; hint?: string; action?: ReactNode }) {
   return (
-    <div className="flex items-center justify-between gap-3 border-b border-slate-100 px-4 py-3">
-      <div>
-        <h2 className="text-sm font-semibold text-slate-900">{title}</h2>
-        {hint && <p className="text-xs text-slate-500">{hint}</p>}
+    <div className="flex items-center justify-between gap-3 border-b px-4 py-3">
+      <div className="min-w-0">
+        <h2 className="text-sm font-semibold text-foreground">{title}</h2>
+        {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
       </div>
       {action}
     </div>
@@ -1116,12 +1136,12 @@ function SectionHead({ title, hint, action }: { title: string; hint?: string; ac
 }
 
 const CHIP = {
-  gray: "bg-slate-100 text-slate-600",
+  gray: "bg-muted text-muted-foreground",
   green: "bg-emerald-50 text-emerald-700",
   amber: "bg-amber-50 text-amber-700",
   red: "bg-red-50 text-red-700",
 } as const;
 
 function Chip({ children, tone = "gray" }: { children: ReactNode; tone?: keyof typeof CHIP }) {
-  return <span className={`rounded px-1.5 py-0.5 ${CHIP[tone]}`}>{children}</span>;
+  return <span className={`rounded-md px-1.5 py-0.5 font-medium ${CHIP[tone]}`}>{children}</span>;
 }

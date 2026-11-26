@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { connection } from "next/server";
-import { Badge, Card, Chips, Empty, PageHeader, Pager, Summary, withParams } from "@/components/ui";
+import { ArrowLeftRightIcon, ArrowRightIcon, PackageIcon, SearchXIcon } from "lucide-react";
+import { FilterField, KpiGrid, ReportEmpty, ReportFilters, ReportLink, ReportSection, ReportTable } from "@/components/ReportKit";
+import { Badge, Chips, PageHeader, Pager, Summary, withParams } from "@/components/ui";
 import { docHref, fmtMoney, fmtQty, isDocKind } from "@/lib/docs-meta";
 import { formOptions, stockLedgerReport } from "@/server/queries";
 
@@ -69,13 +71,50 @@ export default async function LedgerPage({ searchParams }: PageProps<"/reports/l
         subtitle="Every time stock went in or out, and why. Pick an item to follow its full history."
         actions={
           <Link className="btn" href="/reports/stock">
-            Stock balance →
+            Stock balance <ArrowRightIcon />
           </Link>
         }
       />
 
+      {/* ───── Filters ───── */}
+      <ReportFilters
+        action={BASE}
+        hidden={{ type, dir }}
+        resetHref={BASE}
+        canReset={anyFilter}
+        summary={[itemOpt?.name, placeOpt?.name, from || to ? `${from ? fmtDate(from) : "Start"} – ${to ? fmtDate(to) : "today"}` : ""].filter(Boolean).join(" · ") || undefined}
+      >
+        <FilterField label="Item" size="lg">
+          <select name="item" defaultValue={item} className="input">
+            <option value="">All items</option>
+            {opts.items.map((i) => (
+              <option key={i.id} value={i.id}>
+                {i.name} ({i.code})
+              </option>
+            ))}
+          </select>
+        </FilterField>
+        <FilterField label="Place">
+          <select name="place" defaultValue={place} className="input">
+            <option value="">All places</option>
+            {opts.warehouses.map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.name}
+                {w.kind === "van" ? " (van)" : ""}
+              </option>
+            ))}
+          </select>
+        </FilterField>
+        <FilterField label="From" size="sm">
+          <input type="date" name="from" defaultValue={from} className="input" />
+        </FilterField>
+        <FilterField label="To" size="sm">
+          <input type="date" name="to" defaultValue={to} className="input" />
+        </FilterField>
+      </ReportFilters>
+
       {/* ───── Totals ───── */}
-      <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <KpiGrid>
         <Summary label="Movements" value={moves.toLocaleString("en-PK")} hint={anyFilter ? "Matching your filters" : "All time"} href={href({ dir: null, type: null })} active={!dir && !type} />
         <Summary
           label="Stock in"
@@ -102,169 +141,123 @@ export default async function LedgerPage({ searchParams }: PageProps<"/reports/l
         ) : (
           <Summary label="Net change" value={fmtMoney(sum("in_value") - sum("out_value"))} hint="Value in − value out" />
         )}
-      </div>
+      </KpiGrid>
 
-      <Card>
-        {/* ───── Filters ───── */}
-        <form method="get" action={BASE} className="grid gap-3 border-b border-slate-200 p-3 text-sm sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-[minmax(200px,2fr)_minmax(150px,1fr)_minmax(130px,1fr)_minmax(130px,1fr)_auto]">
-          {type && <input type="hidden" name="type" value={type} />}
-          {dir && <input type="hidden" name="dir" value={dir} />}
-          <label className="grid gap-1">
-            <span className="text-xs text-slate-500">Item</span>
-            <select name="item" defaultValue={item} className="input py-1.5">
-              <option value="">All items</option>
-              {opts.items.map((i) => (
-                <option key={i.id} value={i.id}>
-                  {i.name} ({i.code})
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="grid gap-1">
-            <span className="text-xs text-slate-500">Place</span>
-            <select name="place" defaultValue={place} className="input py-1.5">
-              <option value="">All places</option>
-              {opts.warehouses.map((w) => (
-                <option key={w.id} value={w.id}>
-                  {w.name}
-                  {w.kind === "van" ? " (van)" : ""}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="grid gap-1">
-            <span className="text-xs text-slate-500">From</span>
-            <input type="date" name="from" defaultValue={from} className="input py-1.5" />
-          </label>
-          <label className="grid gap-1">
-            <span className="text-xs text-slate-500">To</span>
-            <input type="date" name="to" defaultValue={to} className="input py-1.5" />
-          </label>
-          <div className="flex items-end gap-2">
-            <button className="btn" type="submit">
-              Apply
-            </button>
-            {anyFilter && (
-              <Link className="pb-2 text-sky-700 hover:underline" href={BASE}>
-                Clear
-              </Link>
-            )}
+      <ReportSection
+        title="Movements"
+        icon={ArrowLeftRightIcon}
+        description={total ? `Showing ${(pg - 1) * pageSize + 1}–${Math.min(pg * pageSize, total)} of ${total}` : "Nothing to show"}
+        toolbar={
+          <div className="no-print">
+            <Chips
+              label="Reason:"
+              items={[
+                { key: "all", label: "All", href: href({ type: null }), active: !type, count: moves },
+                ...Object.entries(TYPES).map(([k, t]) => ({
+                  key: k,
+                  label: t.label,
+                  href: href({ type: type === k ? null : k }),
+                  active: type === k,
+                  count: n(byType.find((r) => r.voucher_type === k)?.moves),
+                })),
+              ]}
+            />
           </div>
-        </form>
-
-        <Chips
-          label="Reason:"
-          items={[
-            { key: "all", label: "All", href: href({ type: null }), active: !type, count: moves },
-            ...Object.entries(TYPES).map(([k, t]) => ({
-              key: k,
-              label: t.label,
-              href: href({ type: type === k ? null : k }),
-              active: type === k,
-              count: n(byType.find((r) => r.voucher_type === k)?.moves),
-            })),
-          ]}
-          right={total ? `Showing ${(pg - 1) * pageSize + 1}–${Math.min(pg * pageSize, total)} of ${total}` : "Nothing to show"}
-        />
-
+        }
+        note={
+          <>
+            Rows are never edited. When a document is cancelled, a grey <b>reversed</b> row puts the stock back. <b>Left after</b> is the stock of that item at
+            that place right after the movement; <b>avg</b> is the average cost per piece.
+          </>
+        }
+      >
         {total === 0 ? (
-          <Empty>
-            {anyFilter ? (
-              <>
-                No movements match these filters.{" "}
-                <Link className="text-sky-700 hover:underline" href={BASE}>
-                  Clear filters
-                </Link>
-              </>
-            ) : (
-              "No stock movements yet."
-            )}
-          </Empty>
+          anyFilter ? (
+            <ReportEmpty icon={SearchXIcon} title="No movements match these filters.">
+              <ReportLink href={BASE}>Clear filters</ReportLink>
+            </ReportEmpty>
+          ) : (
+            <ReportEmpty icon={PackageIcon} title="No stock movements yet." />
+          )
         ) : (
-          <div className="overflow-x-auto">
-            <table className="tbl">
-              <thead>
-                <tr>
-                  <th>Date</th>
-                  <th>Reason · Document</th>
-                  {!item && <th>Item</th>}
-                  <th>Place</th>
-                  <th className="num">In / Out</th>
-                  <th className="num">Rate</th>
-                  <th className="num">Value</th>
-                  <th className="num">Left after</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((r) => {
-                  const p = n(r.pcs_per_carton);
-                  const vt = s(r.voucher_type);
-                  const t = TYPES[vt] ?? { label: vt, tone: "gray" as const };
-                  const q = n(r.qty);
-                  const rev = Boolean(r.reverses_id);
-                  return (
-                    <tr key={s(r.id)} className={rev ? "bg-slate-50/60 text-slate-400" : "hover:bg-slate-50"}>
-                      <td className="whitespace-nowrap">
-                        <div>{fmtDate(s(r.doc_date))}</div>
-                        <div className="text-xs text-slate-400">
-                          {new Date(s(r.posted_at)).toLocaleTimeString("en-PK", { hour: "2-digit", minute: "2-digit" })}
-                        </div>
-                      </td>
-                      <td className="min-w-44">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <Badge label={t.label} tone={t.tone} />
-                          {rev && <Badge label="Cancelled (reversed)" tone="gray" />}
-                        </div>
-                        <div className="mt-0.5 text-xs">
-                          {isDocKind(vt) ? (
-                            <Link className="font-medium text-sky-700 hover:underline" href={docHref(vt, n(r.voucher_id))}>
-                              {s(r.doc_no) || `#${n(r.voucher_id)}`}
-                            </Link>
-                          ) : (
-                            s(r.doc_no)
-                          )}
-                          {r.party ? <span className="text-slate-500"> · {s(r.party)}</span> : null}
-                        </div>
-                      </td>
-                      {!item && (
-                        <td>
-                          <Link className="text-slate-800 hover:text-sky-700 hover:underline" href={href({ item: s(r.item_id), page: null })} title="Show only this item">
-                            {s(r.item)}
+          <ReportTable>
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Reason · Document</th>
+                {!item && <th>Item</th>}
+                <th>Place</th>
+                <th className="num">In / Out</th>
+                <th className="num">Rate</th>
+                <th className="num">Value</th>
+                <th className="num">Left after</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => {
+                const p = n(r.pcs_per_carton);
+                const vt = s(r.voucher_type);
+                const t = TYPES[vt] ?? { label: vt, tone: "gray" as const };
+                const q = n(r.qty);
+                const rev = Boolean(r.reverses_id);
+                return (
+                  <tr key={s(r.id)} className={rev ? "bg-muted/40 text-muted-foreground" : ""}>
+                    <td className="whitespace-nowrap">
+                      <div>{fmtDate(s(r.doc_date))}</div>
+                      <div className="text-xs text-muted-foreground">
+                        {new Date(s(r.posted_at)).toLocaleTimeString("en-PK", { hour: "2-digit", minute: "2-digit" })}
+                      </div>
+                    </td>
+                    <td className="min-w-44">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge label={t.label} tone={t.tone} />
+                        {rev && <Badge label="Cancelled (reversed)" tone="gray" />}
+                      </div>
+                      <div className="mt-0.5 text-xs">
+                        {isDocKind(vt) ? (
+                          <Link className="font-medium text-sky-700 underline-offset-4 hover:underline" href={docHref(vt, n(r.voucher_id))}>
+                            {s(r.doc_no) || `#${n(r.voucher_id)}`}
                           </Link>
-                          <div className="text-xs text-slate-400">
-                            {s(r.code)}
-                            {r.batch_no ? ` · batch ${s(r.batch_no)}` : ""}
-                          </div>
-                        </td>
-                      )}
-                      <td className="whitespace-nowrap">
-                        {s(r.warehouse)}
-                        {r.place_kind === "van" && <span className="ml-1 text-xs text-slate-400">(van)</span>}
-                        {item && r.batch_no ? <div className="text-xs text-slate-400">batch {s(r.batch_no)}</div> : null}
+                        ) : (
+                          s(r.doc_no)
+                        )}
+                        {r.party ? <span className="text-muted-foreground"> · {s(r.party)}</span> : null}
+                      </div>
+                    </td>
+                    {!item && (
+                      <td>
+                        <Link className="text-foreground underline-offset-4 hover:text-sky-700 hover:underline" href={href({ item: s(r.item_id), page: null })} title="Show only this item">
+                          {s(r.item)}
+                        </Link>
+                        <div className="text-xs text-muted-foreground">
+                          {s(r.code)}
+                          {r.batch_no ? ` · batch ${s(r.batch_no)}` : ""}
+                        </div>
                       </td>
-                      <td className={`num whitespace-nowrap font-medium ${rev ? "" : q < 0 ? "text-red-700" : "text-emerald-700"}`}>
-                        {q > 0 ? "+" : "−"}
-                        {fmtQty(Math.abs(q), p)}
-                      </td>
-                      <td className="num whitespace-nowrap">{n(r.rate) ? fmtMoney(n(r.rate)) : <span className="text-emerald-700">free</span>}</td>
-                      <td className="num whitespace-nowrap">{fmtMoney(n(r.value_change))}</td>
-                      <td className="num whitespace-nowrap">
-                        <div>{fmtQty(n(r.qty_after), p)}</div>
-                        <div className="text-xs text-slate-400">avg {fmtMoney(n(r.valuation_rate_after))}/pc</div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                    )}
+                    <td className="whitespace-nowrap">
+                      {s(r.warehouse)}
+                      {r.place_kind === "van" && <span className="ml-1 text-xs text-muted-foreground">(van)</span>}
+                      {item && r.batch_no ? <div className="text-xs text-muted-foreground">batch {s(r.batch_no)}</div> : null}
+                    </td>
+                    <td className={`num whitespace-nowrap font-medium ${rev ? "" : q < 0 ? "text-red-700" : "text-emerald-700"}`}>
+                      {q > 0 ? "+" : "−"}
+                      {fmtQty(Math.abs(q), p)}
+                    </td>
+                    <td className="num whitespace-nowrap">{n(r.rate) ? fmtMoney(n(r.rate)) : <span className="text-emerald-700">free</span>}</td>
+                    <td className="num whitespace-nowrap">{fmtMoney(n(r.value_change))}</td>
+                    <td className="num whitespace-nowrap">
+                      <div>{fmtQty(n(r.qty_after), p)}</div>
+                      <div className="text-xs text-muted-foreground">avg {fmtMoney(n(r.valuation_rate_after))}/pc</div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </ReportTable>
         )}
         <Pager page={pg} pages={pages} href={(p) => href({ page: p })} />
-        <p className="border-t border-slate-100 px-4 py-2.5 text-xs text-slate-500">
-          Rows are never edited. When a document is cancelled, a grey <b>reversed</b> row puts the stock back. <b>Left after</b> is the stock of that item at
-          that place right after the movement; <b>avg</b> is the average cost per piece.
-        </p>
-      </Card>
+      </ReportSection>
     </>
   );
 }

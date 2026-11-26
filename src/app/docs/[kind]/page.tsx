@@ -1,9 +1,11 @@
+import { FileTextIcon, InfoIcon, PencilLineIcon, PlusIcon, SearchXIcon, SlidersHorizontalIcon, XIcon } from "lucide-react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { AssignDelivery } from "@/components/AssignDelivery";
 import { DocRowDelete } from "@/components/DocActions";
+import { EmptyState, FilterField, NextActionLink, SearchInput } from "@/components/DmsListKit";
 import { QuickViewButton } from "@/components/QuickView";
-import { Badge, Card, CustomerLink, Empty, Money, PageHeader, Pager, paginate, Summary, TabLink, withParams } from "@/components/ui";
+import { Badge, Card, CustomerLink, Money, PageHeader, Pager, paginate, Summary, TabLink, withParams } from "@/components/ui";
 import { INVOICE_DELIVERY, type InvoiceDelivery } from "@/lib/delivery-meta";
 import { DOC_EXTRA_LABEL, DOC_META, docHref, fmtMoney, isDocKind, type DocKind } from "@/lib/docs-meta";
 import { requireAdmin } from "@/server/auth/dal";
@@ -176,12 +178,17 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
         actions={
           FROM_SOURCE[kind] ? null : (
             <Link href={`${docHref(kind)}/new`} className="btn-primary">
-              + New {meta.title}
+              <PlusIcon /> New {meta.title}
             </Link>
           )
         }
       />
-      {FROM_SOURCE[kind] && <p className="mb-3 text-sm text-slate-600">{FROM_SOURCE[kind]}</p>}
+      {FROM_SOURCE[kind] && (
+        <p className="mb-4 flex items-start gap-2 rounded-lg border border-sky-200 bg-sky-50/70 px-3.5 py-2.5 text-sm text-sky-900 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-200">
+          <InfoIcon className="mt-0.5 size-4 shrink-0" aria-hidden />
+          {FROM_SOURCE[kind]}
+        </p>
+      )}
 
       {all.length > 0 && (
         <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -248,24 +255,16 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
             <form
               method="get"
               action={docHref(kind)}
-              className="grid gap-3 border-b border-slate-200 p-3 text-sm sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-[minmax(200px,2fr)_repeat(var(--cols),minmax(130px,1fr))_auto]"
+              className="grid gap-3 border-b bg-muted/30 p-4 text-sm sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-[minmax(200px,2fr)_repeat(var(--cols),minmax(130px,1fr))_auto]"
               style={{ "--cols": filterCols - 1 } as React.CSSProperties}
             >
               {status && <input type="hidden" name="status" value={status} />}
-              <label className="grid gap-1">
-                <span className="text-xs text-slate-500">Search</span>
-                <input
-                  type="search"
-                  name="q"
-                  defaultValue={q}
-                  placeholder={`No., ${partyLabel.toLowerCase()}${extraLabel ? `, ${extraLabel.toLowerCase()}` : ""}…`}
-                  className="input py-1.5"
-                />
-              </label>
+              <FilterField label="Search">
+                <SearchInput name="q" defaultValue={q} placeholder={`No., ${partyLabel.toLowerCase()}${extraLabel ? `, ${extraLabel.toLowerCase()}` : ""}…`} />
+              </FilterField>
               {partyOptions.length > 0 && (
-                <label className="grid gap-1">
-                  <span className="text-xs text-slate-500">{partyLabel}</span>
-                  <select name="party" defaultValue={party} className="input py-1.5">
+                <FilterField label={partyLabel}>
+                  <select name="party" defaultValue={party} className="input">
                     <option value="">All</option>
                     {partyOptions.map((o) => (
                       <option key={o.value} value={o.value}>
@@ -273,12 +272,11 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
                       </option>
                     ))}
                   </select>
-                </label>
+                </FilterField>
               )}
               {hasRep && (
-                <label className="grid gap-1">
-                  <span className="text-xs text-slate-500">Salesperson</span>
-                  <select name="rep" defaultValue={rep} className="input py-1.5">
+                <FilterField label="Salesperson">
+                  <select name="rep" defaultValue={rep} className="input">
                     <option value="">All</option>
                     {opts.salespersons.map((p) => (
                       <option key={p.id} value={p.id}>
@@ -287,12 +285,11 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
                     ))}
                     <option value="none">— None —</option>
                   </select>
-                </label>
+                </FilterField>
               )}
               {isInvoices && (
-                <label className="grid gap-1">
-                  <span className="text-xs text-slate-500">Delivery status</span>
-                  <select name="delivery" defaultValue={delivery} className="input py-1.5">
+                <FilterField label="Delivery status">
+                  <select name="delivery" defaultValue={delivery} className="input">
                     <option value="">All</option>
                     {(Object.keys(INVOICE_DELIVERY) as InvoiceDelivery[]).map((k) => (
                       <option key={k} value={k}>
@@ -300,46 +297,43 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
                       </option>
                     ))}
                   </select>
-                </label>
+                </FilterField>
               )}
-              <label className="grid gap-1">
-                <span className="text-xs text-slate-500">From</span>
-                <input type="date" name="from" defaultValue={from} className="input py-1.5" />
-              </label>
-              <label className="grid gap-1">
-                <span className="text-xs text-slate-500">To</span>
-                <input type="date" name="to" defaultValue={to} className="input py-1.5" />
-              </label>
-              <label className="grid gap-1">
-                <span className="text-xs text-slate-500">Sort by</span>
-                <select name="sort" defaultValue={sort} className="input py-1.5">
+              <FilterField label="From">
+                <input type="date" name="from" defaultValue={from} className="input" />
+              </FilterField>
+              <FilterField label="To">
+                <input type="date" name="to" defaultValue={to} className="input" />
+              </FilterField>
+              <FilterField label="Sort by">
+                <select name="sort" defaultValue={sort} className="input">
                   {Object.entries(SORTS).map(([k, x]) => (
                     <option key={k} value={k}>
                       {x.label}
                     </option>
                   ))}
                 </select>
-              </label>
+              </FilterField>
               <div className="flex items-end gap-2">
                 <button className="btn" type="submit">
-                  Apply
+                  <SlidersHorizontalIcon /> Apply
                 </button>
                 {(anyFilter || status || sort !== "new") && (
-                  <Link className="pb-2 text-sky-700 hover:underline" href={docHref(kind)}>
-                    Clear
+                  <Link className="btn border-transparent bg-transparent shadow-none text-muted-foreground hover:text-foreground" href={docHref(kind)}>
+                    <XIcon /> Clear
                   </Link>
                 )}
               </div>
             </form>
 
             {/* Status tabs */}
-            <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-100 px-3 py-2">
-              <span className="mr-1 text-xs text-slate-500">{isInvoices ? "Payment status:" : "Status:"}</span>
+            <div className="flex flex-wrap items-center gap-1.5 border-b px-4 py-2.5">
+              <span className="mr-1 text-xs font-medium text-muted-foreground">{isInvoices ? "Payment status:" : "Status:"}</span>
               <TabLink href={href({ status: null })} active={!status} label="All" count={matched.length} />
               {[...tabs].map(([label, t]) => (
                 <TabLink key={label} href={href({ status: label })} active={status === label} label={label} count={t.count} />
               ))}
-              <span className="ml-auto text-xs text-slate-500">
+              <span className="ml-auto text-xs text-muted-foreground">
                 {rows.length ? `Showing ${(pg.page - 1) * pg.size + 1}–${Math.min(pg.page * pg.size, rows.length)} of ${rows.length}` : "Nothing to show"}
               </span>
             </div>
@@ -347,14 +341,21 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
         )}
 
         {all.length === 0 ? (
-          <Empty>No {meta.plural.toLowerCase()} yet.</Empty>
+          <EmptyState icon={FileTextIcon} title={`No ${meta.plural.toLowerCase()} yet.`}>
+            {FROM_SOURCE[kind] ? (
+              FROM_SOURCE[kind]
+            ) : (
+              <Link href={`${docHref(kind)}/new`} className="btn-primary mt-2">
+                <PlusIcon /> New {meta.title}
+              </Link>
+            )}
+          </EmptyState>
         ) : rows.length === 0 ? (
-          <Empty>
-            Nothing matches.{" "}
-            <Link className="text-sky-700 hover:underline" href={docHref(kind)}>
-              Clear filters
+          <EmptyState icon={SearchXIcon} title="Nothing matches.">
+            <Link className="btn mt-2" href={docHref(kind)}>
+              <XIcon /> Clear filters
             </Link>
-          </Empty>
+          </EmptyState>
         ) : (
           <div className="overflow-x-auto">
             <table className="tbl">
@@ -377,19 +378,19 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
                   const action = nextAction(kind, r);
                   const pct = r.totalQty ? Math.min(100, Math.round(((r.doneQty ?? 0) / r.totalQty) * 100)) : 0;
                   return (
-                    <tr key={r.id} className="hover:bg-slate-50">
+                    <tr key={r.id}>
                       <td className="whitespace-nowrap">
-                        <Link href={docHref(kind, r.id)} className="font-medium text-sky-700 hover:underline">
+                        <Link href={docHref(kind, r.id)} className="font-medium text-sky-700 underline-offset-4 hover:underline dark:text-sky-400">
                           {r.no}
                         </Link>
                       </td>
-                      <td className="whitespace-nowrap text-slate-600">
+                      <td className="whitespace-nowrap text-muted-foreground">
                         {fmtDate(r.date)}
                         {r.dueDate && r.status === "submitted" && (r.open ?? 0) > 0 && (
-                          <div className={`text-xs ${r.badge.label === "Overdue" ? "text-red-600" : "text-slate-400"}`}>due {fmtDate(r.dueDate)}</div>
+                          <div className={`text-xs ${r.badge.label === "Overdue" ? "text-red-600" : "text-muted-foreground/70"}`}>due {fmtDate(r.dueDate)}</div>
                         )}
                       </td>
-                      <td className="font-medium text-slate-900">
+                      <td className="font-medium text-foreground">
                         {meta.party === "customer" ? (
                           <CustomerLink id={r.partyId} name={r.party} />
                         ) : partyOptions.length && r.partyId !== null ? (
@@ -400,17 +401,17 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
                           r.party
                         )}
                       </td>
-                      {extraLabel && <td className="text-slate-500 capitalize">{r.extra ?? ""}</td>}
+                      {extraLabel && <td className="text-muted-foreground capitalize">{r.extra ?? ""}</td>}
                       {prog && (
                         <td className="min-w-32">
                           {r.status === "cancelled" ? (
-                            <span className="text-slate-300">—</span>
+                            <span className="text-muted-foreground/40">—</span>
                           ) : (
                             <div className="flex items-center gap-2">
-                              <div className="h-1.5 w-20 overflow-hidden rounded-full bg-slate-200">
+                              <div className="h-1.5 w-20 overflow-hidden rounded-full bg-muted">
                                 <div className={`h-full rounded-full ${pct >= 100 ? "bg-emerald-500" : "bg-sky-500"}`} style={{ width: `${pct}%` }} />
                               </div>
-                              <span className="text-xs tabular-nums text-slate-500">{pct}%</span>
+                              <span className="text-xs tabular-nums text-muted-foreground">{pct}%</span>
                             </div>
                           )}
                           {r.status === "submitted" && !r.closed && (r.pendingAmt ?? 0) > 0 && pct > 0 && (
@@ -421,7 +422,7 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
                       {showMoney && <td className="num whitespace-nowrap font-medium">{r.total === null ? "" : <Money v={r.total} />}</td>}
                       {showOpen && (
                         <td className={`num whitespace-nowrap ${r.badge.label === "Overdue" ? "text-red-700" : ""}`}>
-                          {r.open ? <Money v={r.open} /> : <span className="text-slate-300">—</span>}
+                          {r.open ? <Money v={r.open} /> : <span className="text-muted-foreground/40">—</span>}
                         </td>
                       )}
                       <td>
@@ -432,7 +433,7 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
                           {r.status === "submitted" && r.delivery ? (
                             <>
                               <Badge {...INVOICE_DELIVERY[r.delivery.state]} />
-                              {r.delivery.man && <div className="mt-0.5 text-xs text-slate-500">with {r.delivery.man}</div>}
+                              {r.delivery.man && <div className="mt-0.5 text-xs text-muted-foreground">with {r.delivery.man}</div>}
                               {r.toReceive > 0 && (
                                 <div className="mt-1">
                                   <Badge label={`${r.collectedBy ?? "Delivery man"} collected ${fmtMoney(r.toReceive)}`} tone="blue" />
@@ -440,7 +441,7 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
                               )}
                             </>
                           ) : (
-                            <span className="text-slate-300">—</span>
+                            <span className="text-muted-foreground/40">—</span>
                           )}
                         </td>
                       )}
@@ -450,15 +451,13 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
                           {isInvoices && r.status === "submitted" && r.delivery?.state === "not_delivered" ? (
                             <AssignDelivery invoiceId={r.id} no={r.no} customer={r.party} men={men} />
                           ) : action ? (
-                            <Link
-                              href={`${docHref(action.kind)}/new?from=${r.id}`}
-                              className="inline-flex items-center rounded-md border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-700 hover:bg-sky-100"
-                            >
-                              {action.label} →
-                            </Link>
+                            <NextActionLink href={`${docHref(action.kind)}/new?from=${r.id}`}>{action.label}</NextActionLink>
                           ) : r.status === "draft" ? (
-                            <Link href={docHref(kind, r.id)} className="text-xs text-slate-500 hover:text-sky-700 hover:underline">
-                              Review &amp; submit
+                            <Link
+                              href={docHref(kind, r.id)}
+                              className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                            >
+                              <PencilLineIcon className="size-3.5" aria-hidden /> Review &amp; submit
                             </Link>
                           ) : null}
                           <DocRowDelete kind={kind} id={r.id} no={r.no} status={r.status} />
@@ -473,7 +472,7 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
                   <tr className="font-semibold">
                     <td colSpan={3 + (extraLabel ? 1 : 0) + (prog ? 1 : 0)}>
                       Total of {rows.length} document{rows.length === 1 ? "" : "s"}
-                      <span className="ml-1 text-xs font-normal text-slate-500">(cancelled not counted)</span>
+                      <span className="ml-1 text-xs font-normal text-muted-foreground">(cancelled not counted)</span>
                     </td>
                     <td className="num whitespace-nowrap">
                       <Money v={rows.filter((r) => r.status !== "cancelled").reduce((s, r) => s + (r.total ?? 0), 0)} />

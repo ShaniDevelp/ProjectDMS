@@ -1,8 +1,10 @@
 "use client";
 
+import { ArrowLeftIcon, ArrowRightIcon, EyeIcon, Loader2Icon, PaperclipIcon } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useState, type ReactNode } from "react";
 import { DOC_EXTRA_LABEL, DOC_META, docHref, fmtMoney, fmtQty, type DocKind } from "@/lib/docs-meta";
+import { toast } from "@/lib/toast";
 import { FileLinks, fileBadge, isImage, PreviewBody, savedView, type Meta, type View } from "./Attachments";
 import { Modal } from "./Modal";
 import { Badge, CustomerLink } from "./ui";
@@ -36,6 +38,7 @@ export function QuickViewButton({ kind, id, files }: { kind: DocKind; id: number
       setDoc(await res.json());
     } catch {
       setError("Could not load this document.");
+      toast.error("Could not load this document.");
     }
   };
   const close = useCallback(() => setOpen(false), []);
@@ -49,16 +52,17 @@ export function QuickViewButton({ kind, id, files }: { kind: DocKind; id: number
             type="button"
             onClick={show}
             title={`${files} file${files === 1 ? "" : "s"} attached`}
-            className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           >
-            <ClipIcon /> {files}
+            <PaperclipIcon className="size-3.5" /> {files}
           </button>
         )}
         <button
           type="button"
           onClick={show}
-          className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:border-sky-300 hover:text-sky-700"
+          className="inline-flex items-center gap-1 rounded-md border bg-card px-2.5 py-1 text-xs font-medium text-foreground shadow-xs transition-colors hover:border-primary/40 hover:text-primary"
         >
+          <EyeIcon className="size-3.5" />
           View
         </button>
       </span>
@@ -80,8 +84,8 @@ export function QuickViewButton({ kind, id, files }: { kind: DocKind; id: number
         subtitle={
           preview ? (
             <span className="flex flex-wrap items-center gap-3">
-              <button type="button" className="font-medium text-sky-700 hover:underline" onClick={() => setPreview(null)}>
-                ← Back to details
+              <button type="button" className="inline-flex items-center gap-1 font-medium text-primary hover:underline" onClick={() => setPreview(null)}>
+                <ArrowLeftIcon className="size-3.5" /> Back to details
               </button>
               <FileLinks file={preview} />
             </span>
@@ -93,7 +97,9 @@ export function QuickViewButton({ kind, id, files }: { kind: DocKind; id: number
         {error ? (
           <p className="py-8 text-center text-sm text-red-600">{error}</p>
         ) : !doc ? (
-          <p className="py-10 text-center text-sm text-slate-500">Loading…</p>
+          <p className="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
+            <Loader2Icon className="size-4 animate-spin" /> Loading…
+          </p>
         ) : preview ? (
           <PreviewBody file={preview} />
         ) : (
@@ -119,17 +125,17 @@ function DocBody({ kind, doc, onPreview }: { kind: DocKind; doc: Doc; onPreview:
       {/* Headline */}
       {isPayment(kind) ? (
         <div className="rounded-lg border border-emerald-100 bg-emerald-50/60 px-4 py-3">
-          <div className="text-2xl font-semibold tabular-nums text-slate-900">{fmtMoney(total)}</div>
-          <div className="mt-0.5 text-sm text-slate-600">
+          <div className="text-2xl font-semibold tabular-nums text-foreground">{fmtMoney(total)}</div>
+          <div className="mt-0.5 text-sm text-muted-foreground">
             {kind === "supplier_payment" ? "Paid to" : "Received from"}{" "}
-            <b className="text-slate-800">{meta.party === "customer" ? <CustomerLink id={h.party_id as number} name={String(h.party)} /> : String(h.party)}</b>
+            <b className="text-foreground">{meta.party === "customer" ? <CustomerLink id={h.party_id as number} name={String(h.party)} /> : String(h.party)}</b>
             {methodText && (
               <>
                 {" "}
-                by <b className="capitalize text-slate-800">{methodText}</b>
+                by <b className="capitalize text-foreground">{methodText}</b>
               </>
             )}{" "}
-            on <b className="text-slate-800">{String(h.date)}</b>
+            on <b className="text-foreground">{String(h.date)}</b>
           </div>
         </div>
       ) : null}
@@ -165,7 +171,7 @@ function DocBody({ kind, doc, onPreview }: { kind: DocKind; doc: Doc; onPreview:
       {isPayment(kind) && (
         <Block title={kind === "supplier_payment" ? "Bills paid" : "Invoices paid"}>
           {doc.allocations.length === 0 ? (
-            <p className="px-3 py-3 text-sm text-slate-500">{h.status === "draft" ? "Allocated when submitted (oldest due first)." : "Not applied to any bill."}</p>
+            <p className="px-3 py-3 text-sm text-muted-foreground">{h.status === "draft" ? "Allocated when submitted (oldest due first)." : "Not applied to any bill."}</p>
           ) : (
             <table className="tbl">
               <tbody>
@@ -173,7 +179,7 @@ function DocBody({ kind, doc, onPreview }: { kind: DocKind; doc: Doc; onPreview:
                   <tr key={String(a.doc_id)}>
                     <td>
                       <Link
-                        className="font-medium text-sky-700 hover:underline"
+                        className="font-medium text-primary hover:underline"
                         href={docHref(kind === "receipt" ? "sales_invoice" : "purchase_bill", n(a.doc_id))}
                       >
                         {String(a.no)}
@@ -186,7 +192,7 @@ function DocBody({ kind, doc, onPreview }: { kind: DocKind; doc: Doc; onPreview:
             </table>
           )}
           {h.status === "submitted" && advance > 0 && (
-            <div className="flex justify-between border-t border-slate-100 bg-amber-50/50 px-3 py-2 text-sm">
+            <div className="flex justify-between border-t bg-amber-50/50 px-3 py-2 text-sm">
               <span className="text-amber-800">Kept as advance</span>
               <span className="font-medium tabular-nums text-amber-800">{fmtMoney(advance)}</span>
             </div>
@@ -197,6 +203,7 @@ function DocBody({ kind, doc, onPreview }: { kind: DocKind; doc: Doc; onPreview:
       {/* Items */}
       {doc.lines.length > 0 && (
         <Block title={`Items (${doc.lines.length})`}>
+          <div className="overflow-x-auto">
           <table className="tbl">
             <thead>
               <tr>
@@ -210,7 +217,7 @@ function DocBody({ kind, doc, onPreview }: { kind: DocKind; doc: Doc; onPreview:
               {doc.lines.map((l) => (
                 <tr key={String(l.id)}>
                   <td>
-                    {String(l.item_name)} <span className="text-xs text-slate-400">{String(l.item_code ?? "")}</span>
+                    {String(l.item_name)} <span className="text-xs text-muted-foreground">{String(l.item_code ?? "")}</span>
                   </td>
                   <td className="num whitespace-nowrap">{fmtQty(n(l.qty), n(l.pcs_per_carton) || 1)}</td>
                   {l.amount !== undefined && <td className="num">{fmtMoney(n(l.rate))}</td>}
@@ -219,15 +226,16 @@ function DocBody({ kind, doc, onPreview }: { kind: DocKind; doc: Doc; onPreview:
               ))}
             </tbody>
           </table>
+          </div>
         </Block>
       )}
 
       {/* Proof */}
       <Block title={`${isPayment(kind) ? "Payment proof" : "Attachments"} (${doc.files.length})`}>
         {doc.files.length === 0 ? (
-          <p className="px-3 py-3 text-sm text-slate-500">
+          <p className="px-3 py-3 text-sm text-muted-foreground">
             Nothing attached.{" "}
-            <Link className="text-sky-700 hover:underline" href={docHref(kind, h.id)}>
+            <Link className="text-primary hover:underline" href={docHref(kind, h.id)}>
               Add from the full page
             </Link>
           </p>
@@ -238,10 +246,10 @@ function DocBody({ kind, doc, onPreview }: { kind: DocKind; doc: Doc; onPreview:
                 key={f.key}
                 type="button"
                 onClick={() => onPreview(f)}
-                className="group overflow-hidden rounded-lg border border-slate-200 text-left hover:border-sky-300 hover:shadow-sm"
+                className="group overflow-hidden rounded-lg border bg-card text-left transition-all hover:border-primary/40 hover:shadow-sm"
                 title="Click to preview"
               >
-                <div className="flex h-28 items-center justify-center bg-slate-50">
+                <div className="flex h-28 items-center justify-center bg-muted/50">
                   {isImage(f.mime) ? (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img src={f.url} alt="" className="h-full w-full object-cover" />
@@ -251,16 +259,16 @@ function DocBody({ kind, doc, onPreview }: { kind: DocKind; doc: Doc; onPreview:
                     </span>
                   )}
                 </div>
-                <div className="truncate px-2 py-1.5 text-xs font-medium text-slate-700 group-hover:text-sky-700">{f.name}</div>
+                <div className="truncate px-2 py-1.5 text-xs font-medium text-foreground group-hover:text-primary">{f.name}</div>
               </button>
             ))}
           </div>
         )}
       </Block>
 
-      <div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-4">
+      <div className="flex flex-wrap justify-end gap-2 border-t pt-4">
         <Link className="btn-primary" href={docHref(kind, h.id)}>
-          Open full page →
+          Open full page <ArrowRightIcon />
         </Link>
       </div>
     </div>
@@ -270,29 +278,21 @@ function DocBody({ kind, doc, onPreview }: { kind: DocKind; doc: Doc; onPreview:
 function Info({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div>
-      <dt className="text-xs text-slate-500">{label}</dt>
-      <dd className="mt-0.5 text-sm font-medium text-slate-900">{children}</dd>
+      <dt className="text-xs text-muted-foreground">{label}</dt>
+      <dd className="mt-0.5 text-sm font-medium text-foreground">{children}</dd>
     </div>
   );
 }
 
 function Muted({ children }: { children: ReactNode }) {
-  return <span className="font-normal text-slate-400">{children}</span>;
+  return <span className="font-normal text-muted-foreground">{children}</span>;
 }
 
 function Block({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section className="overflow-hidden rounded-lg border border-slate-200">
-      <h3 className="border-b border-slate-100 bg-slate-50 px-3 py-2 text-xs font-semibold uppercase tracking-wide text-slate-500">{title}</h3>
+    <section className="overflow-hidden rounded-xl border bg-card">
+      <h3 className="border-b bg-muted/50 px-3 py-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">{title}</h3>
       {children}
     </section>
-  );
-}
-
-function ClipIcon() {
-  return (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
-      <path d="m21 11-8.5 8.5a5 5 0 0 1-7-7L14 4a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4L15.5 7" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
   );
 }

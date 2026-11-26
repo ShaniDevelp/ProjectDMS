@@ -1,5 +1,7 @@
+import { ArrowLeftIcon, ArrowRightIcon, BanknoteIcon, BookOpenIcon, GiftIcon, HandCoinsIcon, Link2Icon, PaperclipIcon, ReceiptTextIcon } from "lucide-react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { CardHeading } from "@/components/DmsListKit";
 import { AssignDelivery } from "@/components/AssignDelivery";
 import { DocAttachments } from "@/components/Attachments";
 import { requireAdmin } from "@/server/auth/dal";
@@ -98,13 +100,16 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
       <div className={print ? "print:hidden" : undefined}>
       <PageHeader
         title={
-          <span className="flex items-center gap-3">
-            {meta.title} {head.no} <Badge {...head.badge} />
+          <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span>
+              {meta.title} <span className="tabular-nums">{head.no}</span>
+            </span>
+            <Badge {...head.badge} />
           </span>
         }
         subtitle={
-          <Link className="text-sky-700 hover:underline" href={docHref(k)}>
-            ← All {meta.plural.toLowerCase()}
+          <Link className="inline-flex items-center gap-1 font-medium text-muted-foreground transition-colors hover:text-foreground" href={docHref(k)}>
+            <ArrowLeftIcon className="size-4" aria-hidden /> All {meta.plural.toLowerCase()}
           </Link>
         }
         actions={
@@ -127,34 +132,42 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
 
 
       {isPay && (
-        <div className="mb-4 rounded-lg border border-emerald-100 bg-emerald-50/60 px-5 py-4">
-          <div className="text-2xl font-semibold tabular-nums">
-            <Money v={n(head.total)} />
-          </div>
-          <div className="mt-0.5 text-sm text-slate-600">
-            {k === "supplier_payment" ? "Paid to" : "Received from"}{" "}
-            <b className="text-slate-800">{meta.party === "customer" ? <CustomerLink id={head.party_id as number} name={String(head.party)} /> : String(head.party)}</b> by{" "}
-            <b className="capitalize text-slate-800">{String(head.extra ?? "")}</b> on <b className="text-slate-800">{String(head.date)}</b>
-            {head.reference ? (
-              <>
-                {" "}
-                · Ref <b className="text-slate-800">{String(head.reference)}</b>
-              </>
-            ) : null}
+        <div className="mb-4 flex items-center gap-4 rounded-xl border border-emerald-200 bg-emerald-50/60 px-5 py-4 shadow-xs dark:border-emerald-500/30 dark:bg-emerald-500/10">
+          <span className="hidden size-11 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-700 sm:flex dark:bg-emerald-500/20 dark:text-emerald-300" aria-hidden>
+            {k === "supplier_payment" ? <HandCoinsIcon className="size-5" /> : <BanknoteIcon className="size-5" />}
+          </span>
+          <div className="min-w-0">
+            <div className="text-2xl font-semibold tracking-tight tabular-nums">
+              <Money v={n(head.total)} />
+            </div>
+            <div className="mt-0.5 text-sm text-muted-foreground">
+              {k === "supplier_payment" ? "Paid to" : "Received from"}{" "}
+              <b className="text-foreground">{meta.party === "customer" ? <CustomerLink id={head.party_id as number} name={String(head.party)} /> : String(head.party)}</b> by{" "}
+              <b className="capitalize text-foreground">{String(head.extra ?? "")}</b> on <b className="text-foreground">{String(head.date)}</b>
+              {head.reference ? (
+                <>
+                  {" "}
+                  · Ref <b className="text-foreground">{String(head.reference)}</b>
+                </>
+              ) : null}
+            </div>
           </div>
         </div>
       )}
 
       <Card className="mb-4">
-        <div className="grid gap-4 p-4 sm:grid-cols-3 lg:grid-cols-6">
+        <div className="grid grid-cols-2 gap-x-4 gap-y-5 p-5 sm:grid-cols-3 lg:grid-cols-6">
           <Field label="Date">{String(head.date)}</Field>
           {head.party ? (
             <Field label={meta.party === "supplier" ? "Supplier" : meta.party === "customer" ? "Customer" : "Warehouse"}>
               {meta.party === "customer" ? (
                 <>
                   <CustomerLink id={head.party_id as number} name={String(head.party)} />
-                  <Link className="mt-0.5 block text-xs font-normal text-slate-500 hover:text-sky-700 hover:underline" href={`/customers/${String(head.party_id)}/ledger`}>
-                    View credit ledger →
+                  <Link
+                    className="mt-1 inline-flex items-center gap-1 text-xs font-normal text-muted-foreground hover:text-sky-700 hover:underline"
+                    href={`/customers/${String(head.party_id)}/ledger`}
+                  >
+                    <BookOpenIcon className="size-3.5" aria-hidden /> View credit ledger
                   </Link>
                 </>
               ) : (
@@ -170,7 +183,7 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
               <span className="text-sky-700">
                 <Money v={n(head.to_receive)} />
               </span>{" "}
-              <span className="text-xs font-normal text-slate-500">{String(head.col_man ?? "")} · not received yet</span>
+              <span className="text-xs font-normal text-muted-foreground">{String(head.col_man ?? "")} · not received yet</span>
             </Field>
           )}
           {n(head.paid_now) > 0 && (
@@ -178,13 +191,13 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
               <span className="text-emerald-700">
                 <Money v={n(head.paid_now)} />
               </span>{" "}
-              <span className="text-xs font-normal capitalize text-slate-500">{String(head.paid_method ?? "cash")}</span>
+              <span className="text-xs font-normal capitalize text-muted-foreground">{String(head.paid_method ?? "cash")}</span>
             </Field>
           )}
           {k === "sales_invoice" && head.status === "submitted" && (
             <Field label="Margin">
               {fmtMoney(n(head.total) - n(head.cost))}{" "}
-              <span className="text-xs text-slate-500">({n(head.total) ? Math.round(((n(head.total) - n(head.cost)) / n(head.total)) * 100) : 0}%)</span>
+              <span className="text-xs text-muted-foreground">({n(head.total) ? Math.round(((n(head.total) - n(head.cost)) / n(head.total)) * 100) : 0}%)</span>
             </Field>
           )}
           {head.extra && k !== "purchase_order" ? <Field label={k === "sales_return" ? "Against invoice" : k === "purchase_bill" ? "Supplier bill no." : k === "stock_adjustment" ? "Reason" : k === "receipt" || k === "supplier_payment" ? "Method" : "Salesperson"}>{String(head.extra)}</Field> : null}
@@ -196,7 +209,14 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
       </Card>
 
       {lines.length > 0 && (
-        <Card className="mb-4">
+        <Card
+          className="mb-4"
+          title={
+            <CardHeading icon={ReceiptTextIcon} right={<span className="text-xs font-normal text-muted-foreground">{lines.length} {lines.length === 1 ? "line" : "lines"}</span>}>
+              Items
+            </CardHeading>
+          }
+        >
           <div className="overflow-x-auto">
             <table className="tbl">
               <thead>
@@ -204,7 +224,13 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
                   <th className="w-10">#</th>
                   <th>Item</th>
                   <th className="num">Qty</th>
-                  {hasFreeCol && <th className="num">Free 🎁</th>}
+                  {hasFreeCol && (
+                    <th className="num">
+                      <span className="inline-flex items-center gap-1">
+                        Free <GiftIcon className="size-3.5 text-emerald-600" aria-hidden />
+                      </span>
+                    </th>
+                  )}
                   {k === "grn" && <th className="num">Rejected</th>}
                   {prog && <th className="num">{prog[1]}</th>}
                   {showPending && <th className="num">{pendLabel}</th>}
@@ -222,18 +248,18 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
                   const pct = qty ? Math.min(100, Math.round((done / qty) * 100)) : 0;
                   const pending = Math.max(0, qty - done);
                   return (
-                    <tr key={String(l.id)} className="hover:bg-slate-50/60">
-                      <td className="text-slate-400 tabular-nums">{i + 1}</td>
+                    <tr key={String(l.id)}>
+                      <td className="text-muted-foreground/70 tabular-nums">{i + 1}</td>
                       <td>
-                        <div className="font-medium text-slate-900">{String(l.item_name)}</div>
-                        <div className="text-xs text-slate-500">
+                        <div className="font-medium text-foreground">{String(l.item_name)}</div>
+                        <div className="text-xs text-muted-foreground">
                           {String(l.item_code)}
                           {ppc > 1 ? ` · ${ppc} pcs/ctn` : ""}
                         </div>
                       </td>
                       <td className="num whitespace-nowrap">
                         <div className="font-medium">{fmtQty(qty, ppc)}</div>
-                        {ppc > 1 && qty >= ppc && <div className="text-xs text-slate-500">{qty} pcs</div>}
+                        {ppc > 1 && qty >= ppc && <div className="text-xs text-muted-foreground">{qty} pcs</div>}
                       </td>
                       {hasFreeCol && (
                         <td className="num whitespace-nowrap">
@@ -241,27 +267,27 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
                             <>
                               <div className="font-medium text-emerald-700">{fmtQty(n(l.free_qty), ppc)}</div>
                               {k === "purchase_order" && (
-                                <div className="text-xs text-slate-500">received {fmtQty(n(l.free_received), ppc)}</div>
+                                <div className="text-xs text-muted-foreground">received {fmtQty(n(l.free_received), ppc)}</div>
                               )}
                               {k === "grn" && qty > 0 && (
-                                <div className="text-xs text-slate-500" title="Paid amount spread over paid + free pieces">
+                                <div className="text-xs text-muted-foreground" title="Paid amount spread over paid + free pieces">
                                   cost {fmtMoney(n(l.amount) / (qty + n(l.free_qty)))}/pc
                                 </div>
                               )}
                             </>
                           ) : (
-                            <span className="text-slate-300">—</span>
+                            <span className="text-muted-foreground/40">—</span>
                           )}
                         </td>
                       )}
-                      {k === "grn" && <td className="num whitespace-nowrap">{n(l.rejected_qty) ? fmtQty(n(l.rejected_qty), ppc) : <span className="text-slate-300">—</span>}</td>}
+                      {k === "grn" && <td className="num whitespace-nowrap">{n(l.rejected_qty) ? fmtQty(n(l.rejected_qty), ppc) : <span className="text-muted-foreground/40">—</span>}</td>}
                       {prog && (
                         <td className="num whitespace-nowrap">
                           <div className={done >= qty && k !== "sales_invoice" ? "font-medium text-emerald-700" : ""}>
-                            {done ? fmtQty(done, ppc) : <span className="text-slate-300">—</span>}
+                            {done ? fmtQty(done, ppc) : <span className="text-muted-foreground/40">—</span>}
                           </div>
                           {k !== "sales_invoice" && (
-                            <div className="ml-auto mt-1 h-1.5 w-20 overflow-hidden rounded-full bg-slate-200" title={`${pct}%`}>
+                            <div className="ml-auto mt-1 h-1.5 w-20 overflow-hidden rounded-full bg-muted" title={`${pct}%`}>
                               <div className={`h-full rounded-full ${pct >= 100 ? "bg-emerald-500" : "bg-sky-500"}`} style={{ width: `${pct}%` }} />
                             </div>
                           )}
@@ -272,12 +298,12 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
                           {pending ? <span className="font-medium text-amber-700">{fmtQty(pending, ppc)}</span> : <span className="text-emerald-700">Done</span>}
                         </td>
                       )}
-                      {hasBatchCol && <td className="text-xs text-slate-600">{l.batch ? String(l.batch) : l.has_batch ? "auto" : ""}</td>}
+                      {hasBatchCol && <td className="text-xs text-muted-foreground">{l.batch ? String(l.batch) : l.has_batch ? "auto" : ""}</td>}
                       {k === "sales_return" && <td className="capitalize">{String(l.condition)}</td>}
                       {hasMoneyLines && (
                         <td className="num whitespace-nowrap">
                           <div>{fmtMoney(n(l.rate))}</div>
-                          {ppc > 1 && <div className="text-xs text-slate-500">{fmtMoney(n(l.rate) * ppc)}/ctn</div>}
+                          {ppc > 1 && <div className="text-xs text-muted-foreground">{fmtMoney(n(l.rate) * ppc)}/ctn</div>}
                         </td>
                       )}
                       {hasMoneyLines && <td className="num whitespace-nowrap font-medium">{fmtMoney(n(l.amount))}</td>}
@@ -299,12 +325,12 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
                         (k === "sales_return" ? 1 : 0) +
                         1
                       }
-                      className="text-right text-slate-600"
+                      className="text-right text-muted-foreground"
                     >
                       Total ({lines.length} {lines.length === 1 ? "item" : "items"})
                       {totalFree > 0 && <span className="ml-2 text-emerald-700">· {totalFree} pcs free (not charged)</span>}
                     </td>
-                    <td className="num whitespace-nowrap">{fmtMoney(totalAmount)}</td>
+                    <td className="num whitespace-nowrap text-base">{fmtMoney(totalAmount)}</td>
                   </tr>
                 </tfoot>
               )}
@@ -313,42 +339,42 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
         </Card>
       )}
 
-      {isPay && (
-        <>
+      {/* Attachments sit right after the lines for every kind (payments call them "Payment proof"). */}
       <Card
         className="no-print mb-4"
-        title={`${isPay ? "Payment proof" : "Attachments"}${files.length ? ` (${files.length})` : ""}`}
+        title={<CardHeading icon={PaperclipIcon}>{`${isPay ? "Payment proof" : "Attachments"}${files.length ? ` (${files.length})` : ""}`}</CardHeading>}
       >
         <DocAttachments kind={k} id={head.id} initial={files} />
       </Card>
-        </>
-      )}
+
       {isPay && (
-        <Card title={k === "receipt" ? "Invoices paid" : "Bills paid"} className="mb-4">
+        <Card title={<CardHeading icon={ReceiptTextIcon}>{k === "receipt" ? "Invoices paid" : "Bills paid"}</CardHeading>} className="mb-4">
           {allocations.length === 0 ? (
-            <p className="px-4 py-3 text-sm text-slate-500">
+            <p className="px-4 py-4 text-sm text-muted-foreground">
               {head.status === "draft" ? "Applied when submitted, oldest due first." : "Not applied to any bill."}
             </p>
           ) : (
-            <table className="tbl">
-              <tbody>
-                {allocations.map((a) => (
-                  <tr key={String(a.doc_id)}>
-                    <td>
-                      <Link className="font-medium text-sky-700 hover:underline" href={docHref(k === "receipt" ? "sales_invoice" : "purchase_bill", Number(a.doc_id))}>
-                        {String(a.no)}
-                      </Link>
-                    </td>
-                    <td className="num">
-                      <Money v={n(a.amount)} />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <div className="overflow-x-auto">
+              <table className="tbl">
+                <tbody>
+                  {allocations.map((a) => (
+                    <tr key={String(a.doc_id)}>
+                      <td>
+                        <Link className="font-medium text-sky-700 underline-offset-4 hover:underline dark:text-sky-400" href={docHref(k === "receipt" ? "sales_invoice" : "purchase_bill", Number(a.doc_id))}>
+                          {String(a.no)}
+                        </Link>
+                      </td>
+                      <td className="num">
+                        <Money v={n(a.amount)} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
           {head.status === "submitted" && advance > 0 && (
-            <div className="flex justify-between border-t border-slate-100 bg-amber-50/50 px-4 py-2 text-sm text-amber-800">
+            <div className="flex justify-between gap-3 border-t bg-amber-50/60 px-4 py-2.5 text-sm text-amber-800 dark:bg-amber-500/10 dark:text-amber-300">
               <span>Kept as advance (not yet applied to a bill)</span>
               <span className="font-medium tabular-nums">
                 <Money v={advance} />
@@ -358,29 +384,32 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
         </Card>
       )}
 
-      {!isPay && (
-        <>
-      <Card
-        className="no-print mb-4"
-        title={`${isPay ? "Payment proof" : "Attachments"}${files.length ? ` (${files.length})` : ""}`}
-      >
-        <DocAttachments kind={k} id={head.id} initial={files} />
-      </Card>
-        </>
-      )}
-
       {related.length > 0 && (
-        <Card title="Linked documents">
-          <ul className="divide-y divide-slate-100 text-sm">
-            {related.map((r) => (
-              <li key={`${r.kind}-${r.id}`} className="flex items-center justify-between px-4 py-2">
-                <Link className="text-sky-700 hover:underline" href={docHref(r.kind, r.id)}>
-                  {DOC_META[r.kind].title} {r.no}
+        <Card title={<CardHeading icon={Link2Icon}>Linked documents</CardHeading>}>
+          {/* Timeline of documents this one came from / led to. */}
+          <ol className="relative px-4 py-3">
+            {related.map((r, i) => (
+              <li key={`${r.kind}-${r.id}`} className="relative flex gap-3 pb-3 last:pb-0">
+                {i < related.length - 1 && <span className="absolute top-6 bottom-0 left-[11px] w-px bg-border" aria-hidden />}
+                <span className="relative mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full border bg-card text-sky-600" aria-hidden>
+                  <span className="size-2 rounded-full bg-sky-500" />
+                </span>
+                <Link
+                  className="group -my-1 flex min-w-0 flex-1 items-center justify-between gap-3 rounded-md px-2 py-1.5 text-sm transition-colors hover:bg-muted/60"
+                  href={docHref(r.kind, r.id)}
+                >
+                  <span className="min-w-0 truncate">
+                    <span className="text-muted-foreground">{DOC_META[r.kind].title}</span>{" "}
+                    <span className="font-medium text-sky-700 group-hover:underline dark:text-sky-400">{r.no}</span>
+                  </span>
+                  <span className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground capitalize">
+                    {r.status}
+                    <ArrowRightIcon className="size-3.5 opacity-50 transition group-hover:translate-x-0.5 group-hover:opacity-100" aria-hidden />
+                  </span>
                 </Link>
-                <span className="text-xs text-slate-500">{r.status}</span>
               </li>
             ))}
-          </ul>
+          </ol>
         </Card>
       )}
       </div>

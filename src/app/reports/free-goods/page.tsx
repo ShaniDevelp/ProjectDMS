@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { connection } from "next/server";
-import { Card, Empty, PageHeader, Pager, paginate, Summary, withParams } from "@/components/ui";
+import { ArrowRightIcon, GiftIcon, PackageCheckIcon, PlusIcon, SearchXIcon } from "lucide-react";
+import { FilterField, KpiGrid, ReportEmpty, ReportFilters, ReportLink, ReportSection, ReportTable } from "@/components/ReportKit";
+import { Chips, PageHeader, Pager, paginate, Summary, TabLink, withParams } from "@/components/ui";
 import { docHref, fmtMoney, fmtQty } from "@/lib/docs-meta";
 import { freeGoodsReport } from "@/server/queries";
 import { today } from "@/server/util";
@@ -39,7 +41,7 @@ type Group = { key: string; label: string; sub?: string; receipts: Set<number>; 
 function FreePill({ free, paid }: { free: number; paid: number }) {
   return (
     <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-800 ring-1 ring-emerald-200">
-      🎁 +{free.toLocaleString("en-PK")} free{paid > 0 ? ` · ${pct(free, paid).toFixed(1)}%` : ""}
+      <GiftIcon className="size-3" aria-hidden /> +{free.toLocaleString("en-PK")} free{paid > 0 ? ` · ${pct(free, paid).toFixed(1)}%` : ""}
     </span>
   );
 }
@@ -133,20 +135,24 @@ export default async function FreeGoodsPage({ searchParams }: PageProps<"/report
   const anyFilter = Boolean(q || supplier || item || from || to);
   const clearHref = withParams(BASE, { view: cur.view });
 
+  const newPo = (
+    <Link className="btn-primary" href="/docs/purchase_order/new">
+      <PlusIcon /> New Purchase Order
+    </Link>
+  );
+  const linkCls = "font-medium text-sky-700 underline-offset-4 hover:underline";
+  const subLinkCls = "underline-offset-4 hover:text-sky-700 hover:underline";
+
   return (
     <>
       <PageHeader
         title="Free Goods (Schemes)"
         subtitle="Free pieces suppliers give with your orders: what you got, what it saved you, and what is still owed."
-        actions={
-          <Link className="btn-primary" href="/docs/purchase_order/new">
-            + New Purchase Order
-          </Link>
-        }
+        actions={newPo}
       />
 
       {/* ───── Cards ───── */}
-      <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <KpiGrid>
         <Summary
           label="Free pieces received"
           value={pcs(freePcs)}
@@ -170,365 +176,299 @@ export default async function FreeGoodsPage({ searchParams }: PageProps<"/report
           href={href({ view: "pending", page: null })}
           active={view === "pending"}
         />
-      </div>
+      </KpiGrid>
 
-      <Card>
-        {/* ───── View tabs ───── */}
-        <div className="flex flex-wrap items-center gap-1 border-b border-slate-200 px-3 pt-2">
-          {(Object.keys(VIEWS) as View[]).map((v) => {
-            const on = view === v;
-            return (
-              <Link
-                key={v}
-                href={href({ view: v === "received" ? null : v, page: null })}
-                scroll={false}
-                className={`-mb-px inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm font-medium ${
-                  on ? "border-sky-600 text-sky-700" : "border-transparent text-slate-500 hover:text-slate-800"
-                }`}
-              >
-                {VIEWS[v]}
-                <span
-                  className={`rounded-full px-1.5 text-xs tabular-nums ${
-                    v === "pending" && counts.pending ? "bg-amber-100 text-amber-800" : on ? "bg-sky-100 text-sky-800" : "bg-slate-100 text-slate-500"
-                  }`}
-                >
-                  {counts[v]}
-                </span>
-              </Link>
-            );
-          })}
-        </div>
-
-        {/* ───── Filters ───── */}
-        <form method="get" action={BASE} className="grid gap-3 border-b border-slate-200 p-3 text-sm sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-[minmax(200px,2fr)_repeat(4,minmax(130px,1fr))_auto]">
-          {view !== "received" && <input type="hidden" name="view" value={view} />}
-          {sort !== "new" && <input type="hidden" name="sort" value={sort} />}
-          <label className="grid gap-1">
-            <span className="text-xs text-slate-500">Search</span>
-            <input type="search" name="q" defaultValue={q} placeholder="Item, supplier, GRN or PO no…" className="input py-1.5" />
-          </label>
-          <label className="grid gap-1">
-            <span className="text-xs text-slate-500">Supplier</span>
-            <select name="supplier" defaultValue={supplier} className="input py-1.5">
-              <option value="">All suppliers</option>
-              {suppliers.map((x) => (
-                <option key={x}>{x}</option>
+      {/* ───── Filters ───── */}
+      <ReportFilters
+        action={BASE}
+        hidden={{ view: view === "received" ? "" : view, sort: sort === "new" ? "" : sort }}
+        resetHref={clearHref}
+        canReset={anyFilter}
+        top={
+          <>
+            <nav className="flex flex-wrap gap-1.5 border-b px-3 py-2.5" aria-label="Free goods views">
+              {(Object.keys(VIEWS) as View[]).map((v) => (
+                <TabLink key={v} href={href({ view: v === "received" ? null : v, page: null })} active={view === v} label={VIEWS[v]} count={counts[v]} />
               ))}
-            </select>
-          </label>
-          <label className="grid gap-1">
-            <span className="text-xs text-slate-500">Item</span>
-            <select name="item" defaultValue={item} className="input py-1.5">
-              <option value="">All items</option>
-              {items.map((x) => (
-                <option key={x}>{x}</option>
-              ))}
-            </select>
-          </label>
-          <label className="grid gap-1">
-            <span className="text-xs text-slate-500">From</span>
-            <input type="date" name="from" defaultValue={from} className="input py-1.5" disabled={view === "pending"} />
-          </label>
-          <label className="grid gap-1">
-            <span className="text-xs text-slate-500">To</span>
-            <input type="date" name="to" defaultValue={to} className="input py-1.5" disabled={view === "pending"} />
-          </label>
-          <div className="flex items-end gap-2">
-            <button className="btn" type="submit">
-              Apply
-            </button>
-            {anyFilter && (
-              <Link className="pb-2 text-sky-700 hover:underline" href={clearHref}>
-                Clear
-              </Link>
+            </nav>
+            {view !== "pending" ? (
+              <Chips
+                label="Period:"
+                items={[
+                  { key: "all", label: "All time", href: href({ period: null, from: null, to: null, page: null }), active: !from && !to },
+                  ...Object.entries(PERIODS).map(([k, p]) => ({ key: k, label: p.label, href: href({ period: k, from: null, to: null, page: null }), active: period === k })),
+                  ...((from || to) && !period
+                    ? [{ key: "custom", label: `${from ? fmtDate(from) : "Start"} – ${to ? fmtDate(to) : "today"}`, href: href({}), active: true }]
+                    : []),
+                ]}
+              />
+            ) : (
+              <p className="border-b px-4 py-2.5 text-xs text-muted-foreground">Open purchase orders where the supplier promised free pieces that haven&apos;t arrived yet.</p>
             )}
-          </div>
-        </form>
+            {view === "received" && (
+              <Chips
+                label="Sort:"
+                items={(Object.keys(SORTS) as Sort[]).map((k) => ({ key: k, label: SORTS[k], href: href({ sort: k === "new" ? null : k, page: null }), active: sort === k }))}
+              />
+            )}
+          </>
+        }
+      >
+        <FilterField label="Search" size="lg">
+          <input type="search" name="q" defaultValue={q} placeholder="Item, supplier, GRN or PO no…" className="input" />
+        </FilterField>
+        <FilterField label="Supplier">
+          <select name="supplier" defaultValue={supplier} className="input">
+            <option value="">All suppliers</option>
+            {suppliers.map((x) => (
+              <option key={x}>{x}</option>
+            ))}
+          </select>
+        </FilterField>
+        <FilterField label="Item">
+          <select name="item" defaultValue={item} className="input">
+            <option value="">All items</option>
+            {items.map((x) => (
+              <option key={x}>{x}</option>
+            ))}
+          </select>
+        </FilterField>
+        <FilterField label="From" size="sm">
+          <input type="date" name="from" defaultValue={from} className="input" disabled={view === "pending"} />
+        </FilterField>
+        <FilterField label="To" size="sm">
+          <input type="date" name="to" defaultValue={to} className="input" disabled={view === "pending"} />
+        </FilterField>
+      </ReportFilters>
 
-        {/* Period chips + sort */}
-        <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-100 px-3 py-2 text-xs">
-          {view !== "pending" ? (
-            <>
-              <span className="mr-1 text-slate-500">Period:</span>
-              {[["", "All time"] as const, ...Object.entries(PERIODS).map(([k, p]) => [k, p.label] as const)].map(([k, label]) => {
-                const on = k ? period === k : !from && !to;
+      {/* ───── Views ───── */}
+      <ReportSection
+        title={VIEWS[view]}
+        icon={GiftIcon}
+        description={pg.total ? `${pg.total} row${pg.total === 1 ? "" : "s"}` : undefined}
+        note={
+          <details>
+            <summary className="cursor-pointer font-medium text-foreground">How free goods work</summary>
+            <ol className="mt-2 grid gap-2 sm:grid-cols-3">
+              <li className="rounded-md bg-muted/60 p-2.5">
+                <b>1. Enter them.</b> On a Purchase Order or Goods Receipt, type free pieces in the green <b>Free pcs</b> column. Choose <i>Extra</i> (on top) or{" "}
+                <i>Included</i> (inside the qty).
+              </li>
+              <li className="rounded-md bg-muted/60 p-2.5">
+                <b>2. Stock at Rs 0.</b> They go into stock as a separate zero-cost entry and are never billed by the supplier.
+              </li>
+              <li className="rounded-md bg-muted/60 p-2.5">
+                <b>3. Cost goes down.</b> <b>Real cost / pc</b> = what you paid ÷ (paid + free). Your profit on every piece sold goes up.
+              </li>
+            </ol>
+          </details>
+        }
+      >
+        {received.length === 0 && pending.length === 0 ? (
+          <ReportEmpty icon={GiftIcon} title="No free goods yet" action={newPo}>
+            When a supplier gives free pieces (e.g. 95 paid + 5 free), type them in the green <b>Free pcs</b> column on the Purchase Order or Goods Receipt. They will
+            show up here.
+          </ReportEmpty>
+        ) : pg.total === 0 ? (
+          <ReportEmpty icon={view === "pending" ? PackageCheckIcon : SearchXIcon} title={view === "pending" ? "Nothing still to come." : "Nothing matches these filters."}>
+            {anyFilter && <ReportLink href={clearHref}>Clear filters</ReportLink>}
+          </ReportEmpty>
+        ) : view === "received" ? (
+          <ReportTable>
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Goods receipt</th>
+                <th>Item</th>
+                <th>Deal</th>
+                <th className="num">Saved</th>
+                <th className="num">Real cost / pc</th>
+              </tr>
+            </thead>
+            <tbody>
+              {recPg.rows.map((r) => {
+                const real = r.paidQty ? r.amount / (r.paidQty + r.freeQty) : 0;
                 return (
-                  <Link
-                    key={k || "all"}
-                    href={href({ period: k || null, from: null, to: null, page: null })}
-                    scroll={false}
-                    className={`rounded-full px-2.5 py-1 font-medium ${on ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"}`}
-                  >
-                    {label}
-                  </Link>
+                  <tr key={r.id}>
+                    <td className="whitespace-nowrap text-muted-foreground">{fmtDate(r.date)}</td>
+                    <td className="whitespace-nowrap">
+                      <Link className={linkCls} href={docHref("grn", r.grnId)}>
+                        {r.grnNo}
+                      </Link>
+                      <div className="text-xs text-muted-foreground">
+                        <Link className={subLinkCls} href={href({ supplier: r.supplier, page: null })} title="Only this supplier">
+                          {r.supplier}
+                        </Link>
+                        {r.poId && (
+                          <>
+                            {" · "}
+                            <Link className={subLinkCls} href={docHref("purchase_order", r.poId)}>
+                              {r.poNo}
+                            </Link>
+                          </>
+                        )}
+                      </div>
+                    </td>
+                    <td className="min-w-44">
+                      <Link className="font-medium text-foreground underline-offset-4 hover:text-sky-700 hover:underline" href={href({ item: r.item, page: null })} title="Only this item">
+                        {r.item}
+                      </Link>
+                      <div className="text-xs text-muted-foreground">
+                        {r.code} · {r.warehouse}
+                        {r.batch ? ` · batch ${r.batch}` : ""}
+                      </div>
+                    </td>
+                    <td className="whitespace-nowrap">
+                      <div className="text-sm">{r.paidQty ? `${fmtQty(r.paidQty, r.ppc)} paid` : <span className="text-muted-foreground">Free only</span>}</div>
+                      <div className="mt-0.5">
+                        <FreePill free={r.freeQty} paid={r.paidQty} />
+                      </div>
+                    </td>
+                    <td className="num whitespace-nowrap font-medium text-emerald-700">{fmtMoney(r.freeQty * r.rate)}</td>
+                    <td className="num whitespace-nowrap">
+                      {r.paidQty ? (
+                        <>
+                          <div className="font-semibold">{fmtMoney(real)}</div>
+                          <div className="text-xs text-muted-foreground">
+                            <span className="line-through">{fmtMoney(r.rate)}</span>{" "}
+                            <span className="text-emerald-700">−{pct(r.rate - real, r.rate).toFixed(1)}%</span>
+                          </div>
+                        </>
+                      ) : (
+                        <span className="text-emerald-700">Rs 0 (free)</span>
+                      )}
+                    </td>
+                  </tr>
                 );
               })}
-              {(from || to) && !period && (
-                <span className="rounded bg-sky-50 px-1.5 py-0.5 text-sky-800">
-                  {from ? fmtDate(from) : "Start"} – {to ? fmtDate(to) : "today"}
-                </span>
-              )}
-            </>
-          ) : (
-            <span className="text-slate-500">Open purchase orders where the supplier promised free pieces that haven&apos;t arrived yet.</span>
-          )}
-          {view === "received" && (
-            <span className="ml-auto flex flex-wrap items-center gap-1">
-              <span className="text-slate-500">Sort:</span>
-              {(Object.keys(SORTS) as Sort[]).map((k) => (
-                <Link
-                  key={k}
-                  href={href({ sort: k === "new" ? null : k, page: null })}
-                  scroll={false}
-                  className={`rounded px-2 py-0.5 ${sort === k ? "bg-sky-100 font-medium text-sky-800" : "text-slate-600 hover:bg-slate-100"}`}
-                >
-                  {SORTS[k]}
-                </Link>
-              ))}
-            </span>
-          )}
-        </div>
-
-        {/* ───── Views ───── */}
-        {received.length === 0 && pending.length === 0 ? (
-          <div className="px-6 py-10 text-center">
-            <div className="text-3xl">🎁</div>
-            <div className="mt-2 font-medium text-slate-800">No free goods yet</div>
-            <p className="mx-auto mt-1 max-w-md text-sm text-slate-500">
-              When a supplier gives free pieces (e.g. 95 paid + 5 free), type them in the green <b>Free pcs 🎁</b> column on the Purchase Order or Goods
-              Receipt. They will show up here.
-            </p>
-            <Link className="btn-primary mt-4 inline-flex" href="/docs/purchase_order/new">
-              + New Purchase Order
-            </Link>
-          </div>
-        ) : pg.total === 0 ? (
-          <Empty>
-            {view === "pending" ? "Nothing still to come. 👍" : "Nothing matches these filters."}{" "}
-            {anyFilter && (
-              <Link className="text-sky-700 hover:underline" href={clearHref}>
-                Clear filters
-              </Link>
-            )}
-          </Empty>
-        ) : view === "received" ? (
-          <div className="overflow-x-auto">
-            <table className="tbl">
-              <thead>
-                <tr>
-                  <th>Date</th>
-                  <th>Goods receipt</th>
-                  <th>Item</th>
-                  <th>Deal</th>
-                  <th className="num">Saved</th>
-                  <th className="num">Real cost / pc</th>
-                </tr>
-              </thead>
-              <tbody>
-                {recPg.rows.map((r) => {
-                  const real = r.paidQty ? r.amount / (r.paidQty + r.freeQty) : 0;
-                  return (
-                    <tr key={r.id} className="hover:bg-slate-50">
-                      <td className="whitespace-nowrap text-slate-600">{fmtDate(r.date)}</td>
-                      <td className="whitespace-nowrap">
-                        <Link className="font-medium text-sky-700 hover:underline" href={docHref("grn", r.grnId)}>
-                          {r.grnNo}
-                        </Link>
-                        <div className="text-xs text-slate-500">
-                          <Link className="hover:text-sky-700 hover:underline" href={href({ supplier: r.supplier, page: null })} title="Only this supplier">
-                            {r.supplier}
-                          </Link>
-                          {r.poId && (
-                            <>
-                              {" · "}
-                              <Link className="hover:text-sky-700 hover:underline" href={docHref("purchase_order", r.poId)}>
-                                {r.poNo}
-                              </Link>
-                            </>
-                          )}
-                        </div>
-                      </td>
-                      <td className="min-w-44">
-                        <Link className="font-medium text-slate-900 hover:text-sky-700 hover:underline" href={href({ item: r.item, page: null })} title="Only this item">
-                          {r.item}
-                        </Link>
-                        <div className="text-xs text-slate-400">
-                          {r.code} · {r.warehouse}
-                          {r.batch ? ` · batch ${r.batch}` : ""}
-                        </div>
-                      </td>
-                      <td className="whitespace-nowrap">
-                        <div className="text-sm text-slate-700">{r.paidQty ? `${fmtQty(r.paidQty, r.ppc)} paid` : <span className="text-slate-500">Free only</span>}</div>
-                        <div className="mt-0.5">
-                          <FreePill free={r.freeQty} paid={r.paidQty} />
-                        </div>
-                      </td>
-                      <td className="num whitespace-nowrap font-medium text-emerald-700">{fmtMoney(r.freeQty * r.rate)}</td>
-                      <td className="num whitespace-nowrap">
-                        {r.paidQty ? (
-                          <>
-                            <div className="font-semibold">{fmtMoney(real)}</div>
-                            <div className="text-xs text-slate-400">
-                              <span className="line-through">{fmtMoney(r.rate)}</span>{" "}
-                              <span className="text-emerald-700">−{pct(r.rate - real, r.rate).toFixed(1)}%</span>
-                            </div>
-                          </>
-                        ) : (
-                          <span className="text-emerald-700">Rs 0 (free)</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-              <tfoot>
-                <tr className="font-semibold">
-                  <td colSpan={3}>Total ({rows.length} lines)</td>
-                  <td className="whitespace-nowrap">
-                    {pcs(paidPcs)} paid + <span className="text-emerald-700">{pcs(freePcs)} free</span>
-                  </td>
-                  <td className="num whitespace-nowrap text-emerald-700">{fmtMoney(saved)}</td>
-                  <td></td>
-                </tr>
-              </tfoot>
-            </table>
-          </div>
+            </tbody>
+            <tfoot>
+              <tr className="font-semibold">
+                <td colSpan={3}>Total ({rows.length} lines)</td>
+                <td className="whitespace-nowrap">
+                  {pcs(paidPcs)} paid + <span className="text-emerald-700">{pcs(freePcs)} free</span>
+                </td>
+                <td className="num whitespace-nowrap text-emerald-700">{fmtMoney(saved)}</td>
+                <td></td>
+              </tr>
+            </tfoot>
+          </ReportTable>
         ) : view === "pending" ? (
-          <div className="overflow-x-auto">
-            <table className="tbl">
-              <thead>
-                <tr>
-                  <th>Purchase order</th>
-                  <th>Item</th>
-                  <th>Free pieces</th>
-                  <th className="num">Still to come</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                {pendPg.rows.map((r) => {
-                  const due = Math.max(0, r.promised - r.received);
-                  return (
-                    <tr key={r.id} className="hover:bg-slate-50">
-                      <td className="whitespace-nowrap">
-                        <Link className="font-medium text-sky-700 hover:underline" href={docHref("purchase_order", r.poId)}>
-                          {r.poNo}
-                        </Link>
-                        <div className="text-xs text-slate-500">
-                          {r.supplier} · {fmtDate(r.date)}
-                        </div>
-                      </td>
-                      <td>
-                        <div className="font-medium text-slate-900">{r.item}</div>
-                        <div className="text-xs text-slate-400">{r.code}</div>
-                      </td>
-                      <td className="min-w-40">
-                        <div className="text-xs text-slate-600">
-                          {fmtQty(r.received, r.ppc)} of {fmtQty(r.promised, r.ppc)} received
-                        </div>
-                        <div className="mt-1 h-1.5 w-32 overflow-hidden rounded-full bg-slate-100">
-                          <div className="h-full bg-emerald-500" style={{ width: `${pct(r.received, r.promised)}%` }} />
-                        </div>
-                      </td>
-                      <td className="num whitespace-nowrap">
-                        <div className="font-semibold text-amber-700">{fmtQty(due, r.ppc)}</div>
-                        <div className="text-xs text-slate-500">worth {fmtMoney(due * r.rate)}</div>
-                      </td>
-                      <td className="whitespace-nowrap text-right">
-                        <Link
-                          className="inline-flex items-center rounded-md border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-700 hover:bg-sky-100"
-                          href={`/docs/grn/new?from=${r.poId}`}
-                        >
-                          Receive (GRN) →
-                        </Link>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="tbl">
-              <thead>
-                <tr>
-                  <th>{view === "suppliers" ? "Supplier" : "Item"}</th>
-                  <th className="num">Receipts</th>
-                  <th>Paid + free</th>
-                  <th className="num">Free rate</th>
-                  <th>Saved</th>
-                  {view === "items" && <th className="num">Avg cost / pc</th>}
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                {grpPg.rows.map((g) => (
-                  <tr key={g.key} className="hover:bg-slate-50">
-                    <td className="min-w-44">
-                      <div className="font-medium text-slate-900">{g.label}</div>
-                      <div className="text-xs text-slate-400">
-                        {g.sub ? `${g.sub} · ` : ""}
-                        {g.others.size} {view === "suppliers" ? "item" : "supplier"}
-                        {g.others.size === 1 ? "" : "s"}
-                      </div>
-                    </td>
-                    <td className="num">{g.receipts.size}</td>
+          <ReportTable>
+            <thead>
+              <tr>
+                <th>Purchase order</th>
+                <th>Item</th>
+                <th>Free pieces</th>
+                <th className="num">Still to come</th>
+                <th className="no-print"></th>
+              </tr>
+            </thead>
+            <tbody>
+              {pendPg.rows.map((r) => {
+                const due = Math.max(0, r.promised - r.received);
+                return (
+                  <tr key={r.id}>
                     <td className="whitespace-nowrap">
-                      {pcs(g.paid)} + <span className="font-medium text-emerald-700">{pcs(g.free)}</span>
-                    </td>
-                    <td className="num whitespace-nowrap">{g.paid ? `${pct(g.free, g.paid).toFixed(1)}%` : "Free only"}</td>
-                    <td className="min-w-40">
-                      <div className="font-medium text-emerald-700">{fmtMoney(g.saved)}</div>
-                      <div className="mt-1 h-1.5 w-32 overflow-hidden rounded-full bg-slate-100">
-                        <div className="h-full bg-emerald-500" style={{ width: `${pct(g.saved, maxSaved)}%` }} />
+                      <Link className={linkCls} href={docHref("purchase_order", r.poId)}>
+                        {r.poNo}
+                      </Link>
+                      <div className="text-xs text-muted-foreground">
+                        {r.supplier} · {fmtDate(r.date)}
                       </div>
                     </td>
-                    {view === "items" && (
-                      <td className="num whitespace-nowrap">
-                        {g.paid ? (
-                          <>
-                            <div className="font-semibold">{fmtMoney(g.amount / (g.paid + g.free))}</div>
-                            <div className="text-xs text-slate-400 line-through">{fmtMoney(g.amount / g.paid)}</div>
-                          </>
-                        ) : (
-                          "—"
-                        )}
-                      </td>
-                    )}
-                    <td className="whitespace-nowrap text-right">
+                    <td>
+                      <div className="font-medium text-foreground">{r.item}</div>
+                      <div className="text-xs text-muted-foreground">{r.code}</div>
+                    </td>
+                    <td className="min-w-40">
+                      <div className="text-xs text-muted-foreground">
+                        {fmtQty(r.received, r.ppc)} of {fmtQty(r.promised, r.ppc)} received
+                      </div>
+                      <div className="mt-1 h-1.5 w-32 overflow-hidden rounded-full bg-muted">
+                        <div className="h-full bg-emerald-500" style={{ width: `${pct(r.received, r.promised)}%` }} />
+                      </div>
+                    </td>
+                    <td className="num whitespace-nowrap">
+                      <div className="font-semibold text-amber-700">{fmtQty(due, r.ppc)}</div>
+                      <div className="text-xs text-muted-foreground">worth {fmtMoney(due * r.rate)}</div>
+                    </td>
+                    <td className="no-print whitespace-nowrap text-right">
                       <Link
-                        className="rounded-md px-2 py-1 text-xs font-medium text-sky-700 hover:bg-sky-50"
-                        href={href(view === "suppliers" ? { view: null, supplier: g.key, page: null } : { view: null, item: g.key, page: null })}
+                        className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-700 hover:bg-sky-100"
+                        href={`/docs/grn/new?from=${r.poId}`}
                       >
-                        See deals →
+                        Receive (GRN) <ArrowRightIcon className="size-3.5" aria-hidden />
                       </Link>
                     </td>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                );
+              })}
+            </tbody>
+          </ReportTable>
+        ) : (
+          <ReportTable>
+            <thead>
+              <tr>
+                <th>{view === "suppliers" ? "Supplier" : "Item"}</th>
+                <th className="num">Receipts</th>
+                <th>Paid + free</th>
+                <th className="num">Free rate</th>
+                <th>Saved</th>
+                {view === "items" && <th className="num">Avg cost / pc</th>}
+                <th className="no-print"></th>
+              </tr>
+            </thead>
+            <tbody>
+              {grpPg.rows.map((g) => (
+                <tr key={g.key}>
+                  <td className="min-w-44">
+                    <div className="font-medium text-foreground">{g.label}</div>
+                    <div className="text-xs text-muted-foreground">
+                      {g.sub ? `${g.sub} · ` : ""}
+                      {g.others.size} {view === "suppliers" ? "item" : "supplier"}
+                      {g.others.size === 1 ? "" : "s"}
+                    </div>
+                  </td>
+                  <td className="num">{g.receipts.size}</td>
+                  <td className="whitespace-nowrap">
+                    {pcs(g.paid)} + <span className="font-medium text-emerald-700">{pcs(g.free)}</span>
+                  </td>
+                  <td className="num whitespace-nowrap">{g.paid ? `${pct(g.free, g.paid).toFixed(1)}%` : "Free only"}</td>
+                  <td className="min-w-40">
+                    <div className="font-medium text-emerald-700">{fmtMoney(g.saved)}</div>
+                    <div className="mt-1 h-1.5 w-32 overflow-hidden rounded-full bg-muted">
+                      <div className="h-full bg-emerald-500" style={{ width: `${pct(g.saved, maxSaved)}%` }} />
+                    </div>
+                  </td>
+                  {view === "items" && (
+                    <td className="num whitespace-nowrap">
+                      {g.paid ? (
+                        <>
+                          <div className="font-semibold">{fmtMoney(g.amount / (g.paid + g.free))}</div>
+                          <div className="text-xs text-muted-foreground line-through">{fmtMoney(g.amount / g.paid)}</div>
+                        </>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                  )}
+                  <td className="no-print whitespace-nowrap text-right">
+                    <Link
+                      className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-sky-700 hover:bg-sky-50"
+                      href={href(view === "suppliers" ? { view: null, supplier: g.key, page: null } : { view: null, item: g.key, page: null })}
+                    >
+                      See deals <ArrowRightIcon className="size-3.5" aria-hidden />
+                    </Link>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </ReportTable>
         )}
 
         <Pager page={pg.page} pages={pg.pages} total={pg.total} size={pg.size} href={(p) => href({ page: p })} />
-
-        <details className="border-t border-slate-100 px-4 py-2.5 text-xs text-slate-600">
-          <summary className="cursor-pointer font-medium text-slate-700">How free goods work</summary>
-          <ol className="mt-2 grid gap-2 sm:grid-cols-3">
-            <li className="rounded-md bg-slate-50 p-2.5">
-              <b>1. Enter them.</b> On a Purchase Order or Goods Receipt, type free pieces in the green <b>Free pcs 🎁</b> column. Choose <i>Extra</i> (on top)
-              or <i>Included</i> (inside the qty).
-            </li>
-            <li className="rounded-md bg-slate-50 p-2.5">
-              <b>2. Stock at Rs 0.</b> They go into stock as a separate zero-cost entry and are never billed by the supplier.
-            </li>
-            <li className="rounded-md bg-slate-50 p-2.5">
-              <b>3. Cost goes down.</b> <b>Real cost / pc</b> = what you paid ÷ (paid + free). Your profit on every piece sold goes up.
-            </li>
-          </ol>
-        </details>
-      </Card>
+      </ReportSection>
     </>
   );
 }

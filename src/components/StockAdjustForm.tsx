@@ -1,10 +1,12 @@
 "use client";
 
+import { ArrowRightIcon, CheckIcon, CircleAlertIcon, Loader2Icon, MinusIcon, PlusIcon, TriangleAlertIcon, TruckIcon, WarehouseIcon, XIcon } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useMemo, useState, useTransition, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { createDocAction } from "@/app/actions";
 import { docHref, fmtMoney, fmtQty } from "@/lib/docs-meta";
+import { toast } from "@/lib/toast";
 import type { FormOptions } from "@/server/queries";
 import { PendingAttachments, uploadFiles } from "./Attachments";
 import { MasterForm } from "./MasterForm";
@@ -140,19 +142,24 @@ export function StockAdjustForm({ options, initial }: { options: FormOptions; in
   const [error, setError] = useState<string | null>(null);
   const [tried, setTried] = useState(false);
   const [pending, start] = useTransition();
+  /** Shows the problem inline (above the sticky bar) and as a toast, since the inline box may be off screen. */
+  const fail = (msg: string) => {
+    toast.error(msg);
+    setError(msg);
+  };
   const save = (submit: boolean) => {
     setError(null);
-    if (!reason) return setError("Step 1: choose Add stock or Remove stock.");
-    if (!placeId) return setError("Step 2: choose where the stock is.");
-    if (problems) return setError("Fix the lines marked in red first.");
+    if (!reason) return fail("Step 1: choose Add stock or Remove stock.");
+    if (!placeId) return fail("Step 2: choose where the stock is.");
+    if (problems) return fail("Fix the lines marked in red first.");
     setTried(true);
     const noBatch = used.filter(({ l, c }) => c.change! > 0 && itemById.get(l.itemId)?.has_batch && (!l.batchNo.trim() || !l.expiry));
     if (noBatch.length)
-      return setError(
+      return fail(
         `Enter the batch no. and expiry date for: ${noBatch.map(({ l }) => itemById.get(l.itemId)?.name).join(", ")}. These items are batch tracked.`,
       );
     if (!used.length)
-      return setError("Step 3: pick an item and type a quantity.");
+      return fail("Step 3: pick an item and type a quantity.");
     const payload = {
       date,
       remarks: remarks || null,
@@ -172,9 +179,11 @@ export function StockAdjustForm({ options, initial }: { options: FormOptions; in
     };
     start(async () => {
       const res = await createDocAction("stock_adjustment", payload, submit);
-      if (!res.ok && !res.id) return setError(res.error);
+      if (!res.ok && !res.id) return fail(res.error);
       const failed = res.id && files.length ? await uploadFiles("stock_adjustment", res.id, files) : [];
       const msgs = [...(!res.ok ? [res.error] : []), ...(failed.length ? [`Saved, but some files did not upload: ${failed.join("; ")}`] : [])];
+      // With problems the ?err= flash shows a warning toast on the next page; otherwise confirm here.
+      if (!msgs.length) toast.success(submit ? "Stock updated" : "Stock adjustment saved as draft");
       router.push(msgs.length ? `${docHref("stock_adjustment", res.id!)}?err=${encodeURIComponent(msgs.join(" "))}` : docHref("stock_adjustment", res.id!));
     });
   };
@@ -197,27 +206,30 @@ export function StockAdjustForm({ options, initial }: { options: FormOptions; in
         <div className="grid gap-3 sm:grid-cols-2">
           {(
             [
-              ["add", "+", "Add stock", "Goods came in: opening stock or goods you found.", "border-emerald-500 bg-emerald-50 ring-2 ring-emerald-500/30", "bg-emerald-600"],
-              ["remove", "−", "Remove stock", "Goods that are damaged, expired or lost.", "border-red-500 bg-red-50 ring-2 ring-red-500/30", "bg-red-600"],
+              ["add", PlusIcon, "Add stock", "Goods came in: opening stock or goods you found.", "border-emerald-500 bg-emerald-50 ring-2 ring-emerald-500/30", "bg-emerald-600"],
+              ["remove", MinusIcon, "Remove stock", "Goods that are damaged, expired or lost.", "border-red-500 bg-red-50 ring-2 ring-red-500/30", "bg-red-600"],
             ] as const
-          ).map(([m, sign, title, desc, on, dot]) => (
+          ).map(([m, Sign, title, desc, on, dot]) => (
             <button
               key={m}
               type="button"
               aria-pressed={mode === m}
               onClick={() => setMode(m)}
-              className={`flex items-center gap-3 rounded-lg border p-4 text-left transition ${mode === m ? on : "border-slate-200 bg-white hover:border-slate-400"}`}
+              className={`flex items-center gap-3 rounded-xl border p-4 text-left shadow-xs transition-all outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 active:scale-[0.99] ${mode === m ? on : "bg-card hover:border-foreground/30 hover:bg-muted/40"}`}
             >
-              <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-2xl font-semibold text-white ${mode === m ? dot : "bg-slate-300"}`}>{sign}</span>
-              <span>
-                <span className="block text-base font-semibold text-slate-900">{title}</span>
-                <span className="block text-xs text-slate-500">{desc}</span>
+              <span className={`flex size-10 shrink-0 items-center justify-center rounded-full text-white transition-colors ${mode === m ? dot : "bg-muted-foreground/40"}`}>
+                <Sign className="size-5" strokeWidth={2.5} aria-hidden />
               </span>
+              <span className="min-w-0">
+                <span className="block text-base font-semibold text-foreground">{title}</span>
+                <span className="block text-xs text-muted-foreground">{desc}</span>
+              </span>
+              {mode === m && <CheckIcon className={`ml-auto size-5 shrink-0 ${m === "add" ? "text-emerald-600" : "text-red-600"}`} aria-hidden />}
             </button>
           ))}
         </div>
         {mode === "remove" && (
-          <div className="mt-4">
+          <div className="mt-4 animate-in fade-in-0 slide-in-from-top-1">
             <div className="label">Why is it removed?</div>
             <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Why is it removed">
               {REMOVE_WHY.map((w) => (
@@ -227,7 +239,7 @@ export function StockAdjustForm({ options, initial }: { options: FormOptions; in
                   role="radio"
                   aria-checked={why === w.v}
                   onClick={() => setWhy(w.v)}
-                  className={`rounded-full border px-3.5 py-1.5 text-sm font-medium ${why === w.v ? "border-sky-600 bg-sky-600 text-white" : "border-slate-300 bg-white text-slate-700 hover:border-sky-400"}`}
+                  className={`rounded-full border px-3.5 py-1.5 text-sm font-medium shadow-xs transition-colors ${why === w.v ? "border-primary bg-primary text-primary-foreground" : "bg-card text-foreground hover:border-sky-400 hover:bg-muted/40"}`}
                 >
                   {w.label}
                 </button>
@@ -240,8 +252,8 @@ export function StockAdjustForm({ options, initial }: { options: FormOptions; in
       {/* ───── 2. Place ───── */}
       <Step n={2} title="Where is the stock?" done={!!placeId}>
         <div className="space-y-3">
-          <PlaceGroup label="Warehouses" icon="🏬" places={godowns} value={placeId} onPick={setPlaceId} onAdd={() => setQuick({ kind: "warehouses", van: false })} />
-          <div className="grid gap-3 border-t border-slate-100 pt-3 sm:grid-cols-[180px_1fr]">
+          <PlaceGroup label="Warehouses" places={godowns} value={placeId} onPick={setPlaceId} onAdd={() => setQuick({ kind: "warehouses", van: false })} />
+          <div className="grid gap-3 border-t pt-3 sm:grid-cols-[180px_1fr]">
             <div>
               <label className="label">Date</label>
               <input type="date" className="input" value={date} onChange={(e) => setDate(e.target.value)} />
@@ -264,9 +276,9 @@ export function StockAdjustForm({ options, initial }: { options: FormOptions; in
             const removing = mode === "remove";
             const bs = it?.has_batch ? batchesOf(l.itemId) : [];
             return (
-              <div key={l.key} className={`rounded-lg border p-3 ${c.problem ? "border-red-300 bg-red-50/40" : "border-slate-200 bg-white"}`}>
-                <div className="flex items-start gap-3">
-                  <div className="mt-2 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-slate-100 text-xs font-semibold text-slate-500">{idx + 1}</div>
+              <div key={l.key} className={`rounded-xl border p-3 shadow-xs transition-colors animate-in fade-in-0 ${c.problem ? "border-red-300 bg-red-50/40" : "bg-card"}`}>
+                <div className="flex items-start gap-2 sm:gap-3">
+                  <div className="mt-7 flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold text-muted-foreground">{idx + 1}</div>
                   <div className="min-w-0 flex-1 space-y-3">
                     {/* Item */}
                     <div>
@@ -308,7 +320,7 @@ export function StockAdjustForm({ options, initial }: { options: FormOptions; in
                               <QtyBox value={l.pcs} unit="pcs" onChange={(v) => patch(l.key, { pcs: v })} />
                             </div>
                           </div>
-                          <div className="pb-2 text-xs text-slate-500">
+                          <div className="pb-2.5 text-xs text-muted-foreground">
                             {it.pcs_per_carton > 1 ? `1 ctn = ${it.pcs_per_carton} pcs` : "Sold by piece"}
                           </div>
                         </div>
@@ -377,10 +389,10 @@ export function StockAdjustForm({ options, initial }: { options: FormOptions; in
                       type="button"
                       title="Remove this line"
                       aria-label="Remove this line"
-                      className="mt-1.5 rounded p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                      className="mt-6 inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-red-50 hover:text-red-600"
                       onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))}
                     >
-                      ✕
+                      <XIcon className="size-4" />
                     </button>
                   )}
                 </div>
@@ -389,31 +401,37 @@ export function StockAdjustForm({ options, initial }: { options: FormOptions; in
           })}
           <button
             type="button"
-            className="w-full rounded-lg border border-dashed border-slate-300 px-4 py-2.5 text-sm font-medium text-sky-700 hover:border-sky-400 hover:bg-sky-50/50"
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed px-4 py-2.5 text-sm font-medium text-sky-700 transition-colors hover:border-sky-400 hover:bg-sky-50/50"
             onClick={() => setLines((ls) => [...ls, blank()])}
           >
-            + Add another item
+            <PlusIcon className="size-4" />
+            Add another item
           </button>
         </div>
       </Step>
 
       {/* ───── 4. Proof ───── */}
       <Step n={4} title="Photo or document (optional)" done={files.length > 0} optional>
-        <p className="mb-2 text-xs text-slate-500">For example a photo of the damaged goods, or the count sheet.</p>
+        <p className="mb-2 text-xs text-muted-foreground">For example a photo of the damaged goods, or the count sheet.</p>
         <PendingAttachments files={files} onChange={setFiles} />
       </Step>
 
-      {error && <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
+      {error && (
+        <div role="alert" className="flex gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 animate-in fade-in-0 slide-in-from-top-1">
+          <CircleAlertIcon className="mt-0.5 size-4 shrink-0" aria-hidden />
+          <span>{error}</span>
+        </div>
+      )}
 
       {/* ───── Sticky bar ───── */}
-      <div className="no-print sticky bottom-0 z-10 -mx-4 border-t border-slate-200 bg-white/95 px-4 py-3 backdrop-blur md:-mx-8 md:px-8">
+      <div className="no-print sticky bottom-0 z-10 -mx-4 border-t bg-background/90 px-4 py-3 shadow-[0_-4px_12px_-8px_rgb(0_0_0/0.15)] backdrop-blur md:-mx-8 md:px-8">
         <div className="flex max-w-4xl flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2 text-sm">
             {used.length === 0 ? (
-              <span className="text-slate-500">Nothing to change yet</span>
+              <span className="text-muted-foreground">Nothing to change yet</span>
             ) : (
               <>
-                <span className="text-slate-600">
+                <span className="text-muted-foreground">
                   {used.length} item{used.length === 1 ? "" : "s"}
                   {place ? ` at ${place.name}` : ""}:
                 </span>
@@ -423,7 +441,7 @@ export function StockAdjustForm({ options, initial }: { options: FormOptions; in
             )}
             {problems > 0 && <span className="font-medium text-red-700">· {problems} line{problems === 1 ? "" : "s"} need fixing</span>}
           </div>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Link href={docHref("stock_adjustment")} className="btn">
               Cancel
             </Link>
@@ -431,6 +449,7 @@ export function StockAdjustForm({ options, initial }: { options: FormOptions; in
               Save as draft
             </button>
             <button type="button" className="btn-primary px-4" disabled={pending} onClick={() => save(true)}>
+              {pending && <Loader2Icon className="animate-spin" />}
               {pending ? "Saving…" : "Update stock"}
             </button>
           </div>
@@ -478,41 +497,40 @@ function Step({
   children: ReactNode;
 }) {
   return (
-    <section className={`rounded-xl border border-slate-200 bg-white shadow-sm ${disabled ? "opacity-60" : ""}`}>
-      <div className="flex items-center gap-3 border-b border-slate-100 px-4 py-3">
+    <section className={`rounded-xl border bg-card text-card-foreground shadow-xs transition-opacity ${disabled ? "opacity-60" : ""}`}>
+      <div className="flex items-center gap-3 border-b px-4 py-3">
         <span
-          className={`flex h-7 w-7 items-center justify-center rounded-full text-sm font-semibold ${
-            done ? "bg-emerald-500 text-white" : "bg-slate-900 text-white"
+          className={`flex size-7 items-center justify-center rounded-full text-sm font-semibold transition-colors ${
+            done ? "bg-emerald-500 text-white" : "bg-foreground text-background"
           }`}
         >
-          {done ? "✓" : n}
+          {done ? <CheckIcon className="size-4" strokeWidth={3} aria-label="Done" /> : n}
         </span>
-        <h2 className="text-sm font-semibold text-slate-900">{title}</h2>
-        {optional && <span className="text-xs text-slate-400">optional</span>}
+        <h2 className="text-sm font-semibold text-foreground">{title}</h2>
+        {optional && <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">optional</span>}
       </div>
-      <div className="p-4">{disabled ? <p className="text-sm text-slate-500">{disabledHint}</p> : children}</div>
+      <div className="p-4">{disabled ? <p className="text-sm text-muted-foreground">{disabledHint}</p> : children}</div>
     </section>
   );
 }
 
 function PlaceGroup({
   label,
-  icon,
   places,
   value,
   onPick,
   onAdd,
 }: {
   label: string;
-  icon: string;
   places: Place[];
   value: string;
   onPick: (id: string) => void;
   onAdd: () => void;
 }) {
+  const Icon = label === "Vans" ? TruckIcon : WarehouseIcon;
   return (
     <div>
-      <div className="mb-1.5 text-xs font-medium uppercase tracking-wide text-slate-500">{label}</div>
+      <div className="mb-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase">{label}</div>
       <div className="flex flex-wrap gap-2">
         {places.map((p) => {
           const on = String(p.id) === value;
@@ -522,21 +540,23 @@ function PlaceGroup({
               type="button"
               aria-pressed={on}
               onClick={() => onPick(String(p.id))}
-              className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium transition ${
-                on ? "border-sky-500 bg-sky-50 text-sky-900 ring-2 ring-sky-500/30" : "border-slate-200 bg-white text-slate-700 hover:border-sky-300"
+              className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium shadow-xs transition-all outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 ${
+                on ? "border-sky-500 bg-sky-50 text-sky-900 ring-2 ring-sky-500/30" : "bg-card text-foreground hover:border-sky-300 hover:bg-muted/40"
               }`}
             >
-              <span aria-hidden>{icon}</span>
+              <Icon className={`size-4 ${on ? "text-sky-600" : "text-muted-foreground"}`} aria-hidden />
               {p.name}
+              {on && <CheckIcon className="size-4 text-sky-600" aria-hidden />}
             </button>
           );
         })}
         <button
           type="button"
           onClick={onAdd}
-          className="rounded-lg border border-dashed border-slate-300 px-3 py-2 text-sm text-slate-500 hover:border-sky-400 hover:text-sky-700"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-dashed px-3 py-2 text-sm text-muted-foreground transition-colors hover:border-sky-400 hover:text-sky-700"
         >
-          + New {label === "Vans" ? "van" : "warehouse"}
+          <PlusIcon className="size-4" aria-hidden />
+          New {label === "Vans" ? "van" : "warehouse"}
         </button>
       </div>
     </div>
@@ -545,15 +565,15 @@ function PlaceGroup({
 
 function QtyBox({ value, unit, onChange }: { value: string; unit: string; onChange: (v: string) => void }) {
   return (
-    <div className="flex items-center overflow-hidden rounded-md border border-slate-300 bg-white focus-within:border-sky-500 focus-within:ring-1 focus-within:ring-sky-500">
+    <div className="flex h-10 items-center overflow-hidden rounded-md border border-input bg-card shadow-xs transition-shadow focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/40">
       <input
-        className="w-20 px-2.5 py-2 text-right text-base font-semibold tabular-nums outline-none"
+        className="w-16 bg-transparent px-2.5 text-right text-base font-semibold tabular-nums outline-none sm:w-20"
         inputMode="numeric"
         placeholder="0"
         value={value}
         onChange={(e) => onChange(e.target.value.replace(/\D/g, ""))}
       />
-      <span className="border-l border-slate-200 bg-slate-50 px-2.5 py-2 text-sm text-slate-500">{unit}</span>
+      <span className="flex h-full items-center border-l bg-muted px-2.5 text-sm text-muted-foreground">{unit}</span>
     </div>
   );
 }
@@ -573,19 +593,25 @@ function Preview({
   place: string;
   problem: string | null;
 }) {
-  if (problem) return <div className="rounded-md bg-red-100 px-3 py-2 text-sm font-medium text-red-800">⚠ {problem}</div>;
-  const tone = change === null || change === 0 ? "border-slate-200 bg-slate-50" : change > 0 ? "border-emerald-200 bg-emerald-50" : "border-red-200 bg-red-50";
+  if (problem)
+    return (
+      <div role="alert" className="flex items-start gap-2 rounded-md bg-red-100 px-3 py-2 text-sm font-medium text-red-800 animate-in fade-in-0">
+        <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" aria-hidden />
+        <span>{problem}</span>
+      </div>
+    );
+  const tone = change === null || change === 0 ? "bg-muted/40" : change > 0 ? "border-emerald-200 bg-emerald-50" : "border-red-200 bg-red-50";
   return (
-    <div className={`flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md border px-3 py-2 text-sm ${tone}`}>
-      <span className="text-slate-500">
-        Now at {place}: <b className="text-slate-800">{fmtQty(now, ppc)}</b>
+    <div className={`flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md border px-3 py-2 text-sm transition-colors ${tone}`}>
+      <span className="text-muted-foreground">
+        Now at {place}: <b className="text-foreground">{fmtQty(now, ppc)}</b>
       </span>
       {change !== null && (
         <>
-          <span className={`font-semibold ${change > 0 ? "text-emerald-700" : change < 0 ? "text-red-700" : "text-slate-500"}`}>{signed(change, ppc)}</span>
-          <span className="text-slate-400">→</span>
-          <span className="text-slate-500">
-            After: <b className="text-slate-900">{fmtQty(after!, ppc)}</b>
+          <span className={`font-semibold ${change > 0 ? "text-emerald-700" : change < 0 ? "text-red-700" : "text-muted-foreground"}`}>{signed(change, ppc)}</span>
+          <ArrowRightIcon className="size-4 text-muted-foreground/70" aria-hidden />
+          <span className="text-muted-foreground">
+            After: <b className="text-foreground">{fmtQty(after!, ppc)}</b>
           </span>
         </>
       )}

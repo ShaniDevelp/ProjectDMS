@@ -1,5 +1,20 @@
 import Link from "next/link";
-import { Badge, Card, Empty, Money, PageHeader, Pager, paginate, Summary, TabLink } from "@/components/ui";
+import {
+  ArrowLeftRightIcon,
+  ArrowRightIcon,
+  CalendarClockIcon,
+  ChevronDownIcon,
+  CircleCheckIcon,
+  InfoIcon,
+  PackageIcon,
+  PlusIcon,
+  SearchXIcon,
+  TruckIcon,
+  WarehouseIcon,
+  XIcon,
+} from "lucide-react";
+import { FilterField, KpiGrid, ReportEmpty, ReportFilters, ReportLink, ReportSection, ReportTable } from "@/components/ReportKit";
+import { Badge, Money, PageHeader, Pager, paginate, Summary, TabLink } from "@/components/ui";
 import { fmtMoney, fmtQty } from "@/lib/docs-meta";
 import { stockReport } from "@/server/queries";
 
@@ -110,17 +125,51 @@ export default async function StockPage({ searchParams }: PageProps<"/reports/st
         actions={
           <>
             <Link className="btn" href="/docs/stock_transfer/new">
-              Move stock (Godown ⇄ Van)
+              <ArrowLeftRightIcon /> Move stock (Godown ⇄ Van)
             </Link>
             <Link className="btn-primary" href="/docs/stock_adjustment/new">
-              + Adjust stock
+              <PlusIcon /> Adjust stock
             </Link>
           </>
         }
       />
 
       {raw.length > 0 && (
-        <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <ReportFilters
+          action="/reports/stock"
+          hidden={{ place, show }}
+          resetHref={href({})}
+          canReset={filtered}
+          submitLabel="Search"
+          summary={[place ? places.get(place)?.name : "", show ? SHOW_LABEL[show] : "", q ? `“${q}”` : ""].filter(Boolean).join(" · ") || undefined}
+          top={
+            <nav className="flex flex-wrap gap-1.5 border-b px-3 py-2.5" aria-label="Filter by place">
+              <TabLink href={href({ show, q })} active={!place} label="All places" count={rows.length} />
+              {[...places].map(([id, p]) => (
+                <TabLink
+                  key={id}
+                  href={href({ place: id, show, q })}
+                  active={place === id}
+                  label={
+                    <>
+                      {p.van ? <TruckIcon className="size-3.5" aria-hidden /> : <WarehouseIcon className="size-3.5" aria-hidden />}
+                      {p.name}
+                    </>
+                  }
+                  count={p.count}
+                />
+              ))}
+            </nav>
+          }
+        >
+          <FilterField label="Search" size="lg">
+            <input type="search" name="q" defaultValue={q} placeholder="Search item name or code…" className="input" />
+          </FilterField>
+        </ReportFilters>
+      )}
+
+      {raw.length > 0 && (
+        <KpiGrid>
           <Summary label="Stock value" value={fmtMoney(totalValue)} hint={`${itemsInStock} item${itemsInStock === 1 ? "" : "s"} · at average cost`} href={href({})} active={!filtered} />
           <Summary
             label="Low stock"
@@ -146,11 +195,15 @@ export default async function StockPage({ searchParams }: PageProps<"/reports/st
             href={href({ show: "expiring" }, "#batches")}
             active={show === "expiring"}
           />
-        </div>
+        </KpiGrid>
       )}
 
-      <details className="mb-4 rounded-lg border border-sky-100 bg-sky-50/60 px-4 py-2.5 text-sm text-slate-700">
-        <summary className="cursor-pointer select-none font-medium text-sky-800">How to read this page</summary>
+      <details className="group no-print mb-4 rounded-xl border border-sky-100 bg-sky-50/60 px-4 py-2.5 text-sm text-foreground/80">
+        <summary className="flex cursor-pointer select-none items-center gap-2 font-medium text-sky-800">
+          <InfoIcon className="size-4" aria-hidden />
+          How to read this page
+          <ChevronDownIcon className="ml-auto size-4 transition-transform group-open:rotate-180" aria-hidden />
+        </summary>
         <ul className="mt-2 list-disc space-y-1 pl-5">
           <li>
             <b>In stock</b> = physically there now. <b>Promised to shops</b> = confirmed sales orders not invoiced yet.
@@ -169,223 +222,190 @@ export default async function StockPage({ searchParams }: PageProps<"/reports/st
         </ul>
       </details>
 
-      <Card className="mb-4">
+      <ReportSection
+        title="Stock by place"
+        icon={PackageIcon}
+        description={raw.length > 0 ? `${shownRows.length} row${shownRows.length === 1 ? "" : "s"}` : undefined}
+        toolbar={
+          show && (
+            <div className="flex items-center gap-2 border-b bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+              Showing only:
+              <span className="inline-flex items-center gap-1 rounded-full bg-sky-100 px-2.5 py-0.5 font-medium text-sky-800">
+                {SHOW_LABEL[show]}
+                <Link href={href({ place, q })} scroll={false} className="no-print -mr-1 ml-0.5 rounded-full p-0.5 text-sky-700 hover:bg-sky-200 hover:text-sky-900" aria-label="Clear filter">
+                  <XIcon className="size-3" aria-hidden />
+                </Link>
+              </span>
+            </div>
+          )
+        }
+      >
         {raw.length === 0 ? (
-          <Empty>
-            No stock yet. Receive goods with a{" "}
-            <Link className="text-sky-700 hover:underline" href="/docs/grn/new">
-              Goods Receipt
-            </Link>{" "}
-            or enter opening stock with{" "}
-            <Link className="text-sky-700 hover:underline" href="/docs/stock_adjustment/new">
-              Adjust stock → Opening
-            </Link>
-            .
-          </Empty>
+          <ReportEmpty icon={PackageIcon} title="No stock yet.">
+            Receive goods with a <ReportLink href="/docs/grn/new">Goods Receipt</ReportLink> or enter opening stock with{" "}
+            <ReportLink href="/docs/stock_adjustment/new">Adjust stock → Opening</ReportLink>.
+          </ReportEmpty>
         ) : (
           <>
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-3 py-2.5">
-              <nav className="flex flex-wrap gap-1.5" aria-label="Filter by place">
-                <TabLink href={href({ show, q })} active={!place} label="All places" count={rows.length} />
-                {[...places].map(([id, p]) => (
-                  <TabLink key={id} href={href({ place: id, show, q })} active={place === id} label={`${p.van ? "🚚" : "🏬"} ${p.name}`} count={p.count} />
-                ))}
-              </nav>
-              <form method="get" className="flex items-center gap-2">
-                {place && <input type="hidden" name="place" value={place} />}
-                {show && <input type="hidden" name="show" value={show} />}
-                <input
-                  type="search"
-                  name="q"
-                  defaultValue={q}
-                  placeholder="Search item name or code…"
-                  className="w-56 max-w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
-                />
-                <button className="btn" type="submit">
-                  Search
-                </button>
-              </form>
-            </div>
-
-            {show && (
-              <div className="flex items-center gap-2 border-b border-slate-100 bg-slate-50 px-3 py-2 text-xs text-slate-600">
-                Showing only:
-                <span className="inline-flex items-center gap-1 rounded-full bg-sky-100 px-2.5 py-0.5 font-medium text-sky-800">
-                  {SHOW_LABEL[show]}
-                  <Link href={href({ place, q })} scroll={false} className="ml-1 text-sky-700 hover:text-sky-900" aria-label="Clear filter">
-                    ✕
-                  </Link>
-                </span>
-              </div>
-            )}
-
             {show === "expiring" ? (
-              <Empty>Expiring batches are listed below.</Empty>
+              <ReportEmpty icon={CalendarClockIcon} title="Expiring batches are listed below." />
             ) : shownRows.length === 0 ? (
-              <Empty>
-                {show === "low" ? "Nothing is running low. 👍 " : show === "short" ? "Every order is covered by stock. 👍 " : "Nothing matches. "}
-                {filtered && (
-                  <Link className="text-sky-700 hover:underline" href={href({})}>
-                    Show everything
-                  </Link>
-                )}
-              </Empty>
+              <ReportEmpty
+                icon={show ? CircleCheckIcon : SearchXIcon}
+                title={show === "low" ? "Nothing is running low." : show === "short" ? "Every order is covered by stock." : "Nothing matches."}
+              >
+                {filtered && <ReportLink href={href({})}>Show everything</ReportLink>}
+              </ReportEmpty>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="tbl">
-                  <thead>
-                    <tr>
-                      <th>Item</th>
-                      <th>Place</th>
-                      <th className="num">In stock</th>
-                      <th className="num">Promised to shops</th>
-                      <th className="num">Free to sell</th>
-                      <th className="num">Value</th>
-                      <th>Status</th>
-                      <th className="num">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {rp.rows.map(({ r, ppc, qty, ordered, free, isVan, status }) => (
-                      <tr key={`${s(r.id)}-${s(r.warehouse_id)}`} className={free < 0 ? "bg-red-50/50 hover:bg-red-50" : "hover:bg-slate-50"}>
-                        <td>
-                          <Link className="font-medium text-sky-700 hover:underline" href={`/reports/ledger?item=${s(r.id)}`} title="See every in/out movement">
-                            {s(r.name)}
-                          </Link>
-                          <div className="text-xs text-slate-400">
-                            {s(r.code)}
-                            {ppc > 1 ? ` · ${ppc} pcs/ctn` : ""}
-                          </div>
-                        </td>
-                        <td className="whitespace-nowrap">
-                          {s(r.warehouse)} {isVan && <Badge label="Van" tone="blue" />}
-                        </td>
-                        <td className="num whitespace-nowrap font-medium">{fmtQty(qty, ppc)}</td>
-                        <td className="num whitespace-nowrap">{ordered ? <span className="text-amber-700">{fmtQty(ordered, ppc)}</span> : <span className="text-slate-300">—</span>}</td>
-                        <td className={`num whitespace-nowrap font-semibold ${free < 0 ? "text-red-700" : free === 0 ? "text-slate-400" : "text-emerald-700"}`}>{fmtQty(free, ppc)}</td>
-                        <td className="num whitespace-nowrap">
-                          <Money v={n(r.value)} />
-                          <div className="text-xs text-slate-400">
-                            <Money v={n(r.valuation_rate)} /> / pc
-                          </div>
-                        </td>
-                        <td>
-                          <span title={status.tip}>
-                            <Badge label={status.label} tone={status.tone} />
-                          </span>
-                          {status.tone !== "green" && status.tone !== "gray" && <div className="mt-0.5 max-w-48 text-xs text-slate-500">{status.tip}</div>}
-                        </td>
-                        <td className="num whitespace-nowrap">
-                          <span className="inline-flex items-center justify-end gap-2">
-                            {status.action && (
-                              <Link
-                                href={status.action.href}
-                                className="inline-flex items-center rounded-md border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-700 hover:bg-sky-100"
-                              >
-                                {status.action.label} →
-                              </Link>
-                            )}
-                            <Link
-                              href={`/docs/stock_adjustment/new?wh=${s(r.warehouse_id)}&item=${s(r.id)}`}
-                              className="text-xs text-slate-500 hover:text-sky-700 hover:underline"
-                              title="Fix the quantity after counting, or remove damaged goods"
-                            >
-                              Adjust
-                            </Link>
-                            <Link href={`/reports/ledger?item=${s(r.id)}`} className="text-xs text-slate-500 hover:text-sky-700 hover:underline">
-                              History
-                            </Link>
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                  <tfoot>
-                    <tr>
-                      <td colSpan={5}>{filtered ? `Total of ${shownRows.length} shown row${shownRows.length === 1 ? "" : "s"}` : "Total stock value"}</td>
-                      <td className="num whitespace-nowrap">
-                        <Money v={shownValue} />
-                      </td>
-                      <td colSpan={2}></td>
-                    </tr>
-                  </tfoot>
-                </table>
-              </div>
-            )}
-            <Pager page={rp.page} pages={rp.pages} total={rp.total} size={rp.size} href={(pg) => href({ place, show, q, page: pg, bpage: bp.page })} />
-          </>
-        )}
-      </Card>
-
-      <div id="batches" className="scroll-mt-4">
-        <Card
-          title={
-            <span className="flex flex-wrap items-center justify-between gap-2">
-              <span>Batches by expiry</span>
-              <span className="text-xs font-normal text-slate-500">Soonest first · sales take from the top batch automatically</span>
-            </span>
-          }
-        >
-          {rawBatches.length === 0 ? (
-            <Empty>No batch-tracked stock. Tick “Track batch &amp; expiry” on an item to see its batches here.</Empty>
-          ) : shownBatches.length === 0 ? (
-            <Empty>{show === "expiring" ? "Nothing expires soon. 👍" : "No batches match."}</Empty>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="tbl">
+              <ReportTable>
                 <thead>
                   <tr>
                     <th>Item</th>
                     <th>Place</th>
-                    <th>Batch</th>
-                    <th>Expiry date</th>
-                    <th className="num">Qty</th>
+                    <th className="num">In stock</th>
+                    <th className="num">Promised to shops</th>
+                    <th className="num">Free to sell</th>
+                    <th className="num">Value</th>
                     <th>Status</th>
-                    <th className="num">Actions</th>
+                    <th className="num no-print">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {bp.rows.map(({ b, days }, i) => {
-                    const isExpired = days !== null && days < 0;
-                    const tone = days === null ? "gray" : isExpired ? "red" : days <= 30 ? "red" : days <= EXPIRY_WARN_DAYS ? "amber" : "green";
-                    const label = days === null ? "No expiry" : isExpired ? `Expired ${-days}d ago` : days === 0 ? "Expires today" : `${days}d left`;
-                    return (
-                      <tr key={i} className={isExpired ? "bg-red-50/50 hover:bg-red-50" : "hover:bg-slate-50"}>
-                        <td>
-                          <span className="font-medium text-slate-900">{s(b.item)}</span>
-                          <div className="text-xs text-slate-400">{s(b.code)}</div>
-                        </td>
-                        <td className="whitespace-nowrap">
-                          {s(b.warehouse)} {b.place_kind === "van" && <Badge label="Van" tone="blue" />}
-                        </td>
-                        <td className="font-mono text-xs">{s(b.batch_no)}</td>
-                        <td className="whitespace-nowrap">{b.expiry_date ? fmtDate(s(b.expiry_date)) : "—"}</td>
-                        <td className="num whitespace-nowrap">{fmtQty(n(b.qty), n(b.pcs_per_carton))}</td>
-                        <td>
-                          <Badge label={label} tone={tone} />
-                        </td>
-                        <td className="num whitespace-nowrap">
-                          {isExpired ? (
+                  {rp.rows.map(({ r, ppc, qty, ordered, free, isVan, status }) => (
+                    <tr key={`${s(r.id)}-${s(r.warehouse_id)}`} className={free < 0 ? "bg-red-50/50 hover:bg-red-50" : ""}>
+                      <td>
+                        <Link className="font-medium text-sky-700 underline-offset-4 hover:underline" href={`/reports/ledger?item=${s(r.id)}`} title="See every in/out movement">
+                          {s(r.name)}
+                        </Link>
+                        <div className="text-xs text-muted-foreground">
+                          {s(r.code)}
+                          {ppc > 1 ? ` · ${ppc} pcs/ctn` : ""}
+                        </div>
+                      </td>
+                      <td className="whitespace-nowrap">
+                        {s(r.warehouse)} {isVan && <Badge label="Van" tone="blue" />}
+                      </td>
+                      <td className="num whitespace-nowrap font-medium">{fmtQty(qty, ppc)}</td>
+                      <td className="num whitespace-nowrap">{ordered ? <span className="text-amber-700">{fmtQty(ordered, ppc)}</span> : <span className="text-muted-foreground/50">—</span>}</td>
+                      <td className={`num whitespace-nowrap font-semibold ${free < 0 ? "text-red-700" : free === 0 ? "text-muted-foreground" : "text-emerald-700"}`}>{fmtQty(free, ppc)}</td>
+                      <td className="num whitespace-nowrap">
+                        <Money v={n(r.value)} />
+                        <div className="text-xs text-muted-foreground">
+                          <Money v={n(r.valuation_rate)} /> / pc
+                        </div>
+                      </td>
+                      <td>
+                        <span title={status.tip}>
+                          <Badge label={status.label} tone={status.tone} />
+                        </span>
+                        {status.tone !== "green" && status.tone !== "gray" && <div className="mt-0.5 max-w-48 text-xs text-muted-foreground">{status.tip}</div>}
+                      </td>
+                      <td className="num no-print whitespace-nowrap">
+                        <span className="inline-flex items-center justify-end gap-2">
+                          {status.action && (
                             <Link
-                              href={`/docs/stock_adjustment/new?reason=expiry&wh=${s(b.warehouse_id)}&item=${s(b.item_id)}&batch=${s(b.batch_id)}`}
-                              className="inline-flex items-center rounded-md border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-100"
+                              href={status.action.href}
+                              className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-700 hover:bg-sky-100"
                             >
-                              Write off →
+                              {status.action.label} <ArrowRightIcon className="size-3.5" aria-hidden />
                             </Link>
-                          ) : days !== null && days <= EXPIRY_WARN_DAYS ? (
-                            <span className="text-xs text-amber-700">Sell first</span>
-                          ) : null}
-                        </td>
-                      </tr>
-                    );
-                  })}
+                          )}
+                          <Link
+                            href={`/docs/stock_adjustment/new?wh=${s(r.warehouse_id)}&item=${s(r.id)}`}
+                            className="text-xs text-muted-foreground underline-offset-4 hover:text-sky-700 hover:underline"
+                            title="Fix the quantity after counting, or remove damaged goods"
+                          >
+                            Adjust
+                          </Link>
+                          <Link href={`/reports/ledger?item=${s(r.id)}`} className="text-xs text-muted-foreground underline-offset-4 hover:text-sky-700 hover:underline">
+                            History
+                          </Link>
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
                 </tbody>
-              </table>
-            </div>
-          )}
-          <Pager page={bp.page} pages={bp.pages} total={bp.total} size={bp.size} href={(pg) => href({ place, show, q, page: rp.page, bpage: pg }, "#batches")} />
-        </Card>
-      </div>
+                <tfoot>
+                  <tr>
+                    <td colSpan={5}>{filtered ? `Total of ${shownRows.length} shown row${shownRows.length === 1 ? "" : "s"}` : "Total stock value"}</td>
+                    <td className="num whitespace-nowrap">
+                      <Money v={shownValue} />
+                    </td>
+                    <td></td>
+                    <td className="no-print"></td>
+                  </tr>
+                </tfoot>
+              </ReportTable>
+            )}
+            <Pager page={rp.page} pages={rp.pages} total={rp.total} size={rp.size} href={(pg) => href({ place, show, q, page: pg, bpage: bp.page })} />
+          </>
+        )}
+      </ReportSection>
+
+      <ReportSection id="batches" className="scroll-mt-4" title="Batches by expiry" icon={CalendarClockIcon} description="Soonest first · sales take from the top batch automatically">
+        {rawBatches.length === 0 ? (
+          <ReportEmpty icon={CalendarClockIcon} title="No batch-tracked stock.">
+            Tick “Track batch &amp; expiry” on an item to see its batches here.
+          </ReportEmpty>
+        ) : shownBatches.length === 0 ? (
+          show === "expiring" ? (
+            <ReportEmpty icon={CircleCheckIcon} title="Nothing expires soon." />
+          ) : (
+            <ReportEmpty icon={SearchXIcon} title="No batches match." />
+          )
+        ) : (
+          <ReportTable>
+            <thead>
+              <tr>
+                <th>Item</th>
+                <th>Place</th>
+                <th>Batch</th>
+                <th>Expiry date</th>
+                <th className="num">Qty</th>
+                <th>Status</th>
+                <th className="num no-print">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {bp.rows.map(({ b, days }, i) => {
+                const isExpired = days !== null && days < 0;
+                const tone = days === null ? "gray" : isExpired ? "red" : days <= 30 ? "red" : days <= EXPIRY_WARN_DAYS ? "amber" : "green";
+                const label = days === null ? "No expiry" : isExpired ? `Expired ${-days}d ago` : days === 0 ? "Expires today" : `${days}d left`;
+                return (
+                  <tr key={i} className={isExpired ? "bg-red-50/50 hover:bg-red-50" : ""}>
+                    <td>
+                      <span className="font-medium text-foreground">{s(b.item)}</span>
+                      <div className="text-xs text-muted-foreground">{s(b.code)}</div>
+                    </td>
+                    <td className="whitespace-nowrap">
+                      {s(b.warehouse)} {b.place_kind === "van" && <Badge label="Van" tone="blue" />}
+                    </td>
+                    <td className="font-mono text-xs">{s(b.batch_no)}</td>
+                    <td className="whitespace-nowrap">{b.expiry_date ? fmtDate(s(b.expiry_date)) : "—"}</td>
+                    <td className="num whitespace-nowrap">{fmtQty(n(b.qty), n(b.pcs_per_carton))}</td>
+                    <td>
+                      <Badge label={label} tone={tone} />
+                    </td>
+                    <td className="num no-print whitespace-nowrap">
+                      {isExpired ? (
+                        <Link
+                          href={`/docs/stock_adjustment/new?reason=expiry&wh=${s(b.warehouse_id)}&item=${s(b.item_id)}&batch=${s(b.batch_id)}`}
+                          className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-100"
+                        >
+                          Write off <ArrowRightIcon className="size-3.5" aria-hidden />
+                        </Link>
+                      ) : days !== null && days <= EXPIRY_WARN_DAYS ? (
+                        <span className="text-xs text-amber-700">Sell first</span>
+                      ) : null}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </ReportTable>
+        )}
+        <Pager page={bp.page} pages={bp.pages} total={bp.total} size={bp.size} href={(pg) => href({ place, show, q, page: rp.page, bpage: pg }, "#batches")} />
+      </ReportSection>
     </>
   );
 }

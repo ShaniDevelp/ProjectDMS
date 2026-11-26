@@ -1,3 +1,4 @@
+import { ArrowLeftIcon, StoreIcon } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { DocForm } from "@/components/DocForm";
@@ -18,12 +19,15 @@ export default async function RepNewOrderPage({ searchParams }: PageProps<"/rep/
     <>
       <PageHeader title="New order" subtitle="Book an order at a shop. It is confirmed straight away and your administrator is notified." />
       {options.customers.length === 0 ? (
-        <p className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
-          No shops are assigned to you yet. Ask your administrator to assign shops to you, then come back.{" "}
-          <Link className="underline" href="/rep">
-            Back home
+        <div className="flex flex-col items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-4 text-sm text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300">
+          <p className="flex items-start gap-2">
+            <StoreIcon className="mt-0.5 size-4 shrink-0" aria-hidden />
+            <span>No shops are assigned to you yet. Ask your administrator to assign shops to you, then come back.</span>
+          </p>
+          <Link className="btn h-10" href="/rep">
+            <ArrowLeftIcon /> Back home
           </Link>
-        </p>
+        </div>
       ) : (
         <DocForm kind="sales_order" rep options={options} prefill={null} defaults={{ customerId: typeof sp.customer === "string" ? sp.customer : undefined }} />
       )}

@@ -51,6 +51,7 @@ export const supplierInput = z.object({
   name: z.string().trim().min(1),
   phone: optText,
   address: optText,
+  leadDays: z.coerce.number().int().min(0, "Lead days cannot be negative").max(120).default(3),
 });
 
 export async function saveSupplier(input: unknown, id?: number) {

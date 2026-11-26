@@ -1,7 +1,9 @@
+import { BanknoteIcon, BookOpenIcon, ClockIcon, CreditCardIcon, FileTextIcon, ReceiptTextIcon, StoreIcon, ThumbsUpIcon, TriangleAlertIcon, XIcon } from "lucide-react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { CardHeading, EmptyState, NextActionLink } from "@/components/DmsListKit";
 import { PrintButton } from "@/components/PrintButton";
-import { Badge, Card, Empty, Money, PAGE_SIZE, PageHeader, Pager, paginate, Summary, withParams } from "@/components/ui";
+import { Badge, Card, Money, PAGE_SIZE, PageHeader, Pager, paginate, Summary, withParams } from "@/components/ui";
 import { docHref, fmtMoney, isDocKind } from "@/lib/docs-meta";
 import { customerLedger } from "@/server/queries";
 
@@ -14,9 +16,9 @@ const METHOD: Record<string, string> = { cash: "Cash", bank: "Bank transfer", ch
 
 /** Balance in words: positive = owes us, negative = advance with us. */
 function Bal({ v, strong }: { v: number; strong?: boolean }) {
-  if (Math.abs(v) < 0.005) return <span className="text-slate-500">Rs 0</span>;
+  if (Math.abs(v) < 0.005) return <span className="text-muted-foreground">Rs 0</span>;
   return v > 0 ? (
-    <span className={strong ? "font-semibold text-slate-900" : ""}>
+    <span className={strong ? "font-semibold text-foreground" : ""}>
       <Money v={v} />
     </span>
   ) : (
@@ -79,7 +81,7 @@ export default async function CustomerLedgerPage({ params, searchParams }: PageP
       <PageHeader
         title={
           <span className="flex flex-wrap items-center gap-2">
-            {String(c.name)} <span className="font-normal text-slate-400">· Credit ledger</span>
+            {String(c.name)} <span className="font-normal text-muted-foreground">· Credit ledger</span>
             {c.blocked ? <Badge label="Blocked" tone="red" /> : null}
           </span>
         }
@@ -87,22 +89,25 @@ export default async function CustomerLedgerPage({ params, searchParams }: PageP
         actions={
           <>
             <Link className="btn-primary" href={`/docs/receipt/new?customer=${id}`}>
-              + Receive payment
+              <BanknoteIcon /> Receive payment
             </Link>
             <PrintButton />
             <Link className="btn" href={`/customers/${id}`}>
-              Shop profile
+              <StoreIcon /> Shop profile
             </Link>
           </>
         }
       />
 
       {cr.overdueCount > 0 && (
-        <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
-          <b>
-            {cr.overdueCount} overdue bill{cr.overdueCount === 1 ? "" : "s"} · {fmtMoney(cr.overdueAmount)}
-          </b>{" "}
-          — new invoices for this shop are blocked until this is collected.
+        <div className="mb-4 flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300">
+          <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" aria-hidden />
+          <span>
+            <b>
+              {cr.overdueCount} overdue bill{cr.overdueCount === 1 ? "" : "s"} · {fmtMoney(cr.overdueAmount)}
+            </b>{" "}
+            — new invoices for this shop are blocked until this is collected.
+          </span>
         </div>
       )}
 
@@ -111,7 +116,7 @@ export default async function CustomerLedgerPage({ params, searchParams }: PageP
         <Summary
           label={advance ? "Advance with us" : "Owes now"}
           value={fmtMoney(advance || cr.balance)}
-          hint={advance ? "Will be used on the next bill" : cr.balance > 0 ? `${bills.length} unpaid bill${bills.length === 1 ? "" : "s"}` : "All clear 👍"}
+          hint={advance ? "Will be used on the next bill" : cr.balance > 0 ? `${bills.length} unpaid bill${bills.length === 1 ? "" : "s"}` : "All clear"}
           tone={advance ? "green" : cr.balance > 0 ? (cr.overdueCount ? "red" : "amber") : "green"}
         />
         <Summary label="Total billed" value={fmtMoney(billed)} hint="All invoices, ever" />
@@ -121,48 +126,48 @@ export default async function CustomerLedgerPage({ params, searchParams }: PageP
 
       <div className="mb-4 grid gap-4 lg:grid-cols-[1fr_1.4fr]">
         {/* ───── Credit limit ───── */}
-        <Card title="Credit limit">
+        <Card title={<CardHeading icon={CreditCardIcon}>Credit limit</CardHeading>}>
           <div className="space-y-3 p-4 text-sm">
             {limit === null ? (
-              <p className="text-slate-600">
-                <b>No limit set.</b> This shop can buy on credit without a cap.
+              <p className="text-muted-foreground">
+                <b className="text-foreground">No limit set.</b> This shop can buy on credit without a cap.
               </p>
             ) : limit === 0 ? (
-              <p className="text-slate-600">
-                <b>Cash only.</b> This shop must pay on delivery.
+              <p className="text-muted-foreground">
+                <b className="text-foreground">Cash only.</b> This shop must pay on delivery.
               </p>
             ) : (
               <>
                 <div className="flex items-baseline justify-between">
-                  <span className="text-slate-500">Used</span>
+                  <span className="text-muted-foreground">Used</span>
                   <span className="tabular-nums">
                     <b>{fmtMoney(Math.max(0, cr.exposure))}</b> of {fmtMoney(limit)}
                   </span>
                 </div>
-                <div className="h-2.5 overflow-hidden rounded-full bg-slate-200">
+                <div className="h-2.5 overflow-hidden rounded-full bg-muted">
                   <div
                     className={`h-full rounded-full ${usedPct! >= 100 ? "bg-red-500" : usedPct! >= 80 ? "bg-amber-500" : "bg-emerald-500"}`}
                     style={{ width: `${usedPct}%` }}
                   />
                 </div>
                 <div className="flex items-baseline justify-between">
-                  <span className="text-slate-500">Room left to sell on credit</span>
+                  <span className="text-muted-foreground">Room left to sell on credit</span>
                   <b className={room! < 0 ? "text-red-700" : "text-emerald-700"}>{fmtMoney(room)}</b>
                 </div>
               </>
             )}
-            <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5 border-t border-slate-100 pt-3 text-xs">
-              <dt className="text-slate-500">Owes on bills</dt>
+            <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5 border-t pt-3 text-xs">
+              <dt className="text-muted-foreground">Owes on bills</dt>
               <dd className="text-right tabular-nums">
                 <Bal v={cr.balance} />
               </dd>
-              <dt className="text-slate-500">Confirmed orders not billed yet</dt>
+              <dt className="text-muted-foreground">Confirmed orders not billed yet</dt>
               <dd className="text-right tabular-nums">{fmtMoney(cr.openOrders)}</dd>
-              <dt className="text-slate-500">Credit days</dt>
+              <dt className="text-muted-foreground">Credit days</dt>
               <dd className="text-right">{Number(c.credit_days) ? `${String(c.credit_days)} days to pay` : "Pay on delivery"}</dd>
               {c.credit_override ? (
                 <>
-                  <dt className="text-slate-500">Over-limit allowed</dt>
+                  <dt className="text-muted-foreground">Over-limit allowed</dt>
                   <dd className="text-right text-amber-700">Yes</dd>
                 </>
               ) : null}
@@ -171,25 +176,25 @@ export default async function CustomerLedgerPage({ params, searchParams }: PageP
         </Card>
 
         {/* ───── Ageing ───── */}
-        <Card title="How late is the money?">
-          <div className="grid grid-cols-2 gap-px bg-slate-100 sm:grid-cols-5">
+        <Card title={<CardHeading icon={ClockIcon}>How late is the money?</CardHeading>}>
+          <div className="grid grid-cols-2 gap-px bg-border sm:grid-cols-5">
             {buckets.map((b) => (
-              <div key={b.label} className="bg-white px-3 py-3">
-                <div className="text-xs text-slate-500">{b.label}</div>
-                <div className={`mt-1 font-semibold tabular-nums ${b.amount > 0 ? b.tone : "text-slate-300"}`}>{fmtMoney(b.amount)}</div>
+              <div key={b.label} className="bg-card px-3 py-3">
+                <div className="text-xs text-muted-foreground">{b.label}</div>
+                <div className={`mt-1 font-semibold tabular-nums ${b.amount > 0 ? (b.tone === "text-slate-900" ? "text-foreground" : b.tone) : "text-muted-foreground/40"}`}>{fmtMoney(b.amount)}</div>
               </div>
             ))}
           </div>
-          <p className="border-t border-slate-100 px-4 py-2.5 text-xs text-slate-500">
+          <p className="border-t px-4 py-2.5 text-xs text-muted-foreground">
             Based on each bill’s due date (bill date + {String(c.credit_days)} credit days).
           </p>
         </Card>
       </div>
 
       {/* ───── Unpaid bills ───── */}
-      <Card className="mb-4" title={`Unpaid bills${bills.length ? ` (${bills.length})` : ""}`}>
+      <Card className="mb-4" title={<CardHeading icon={ReceiptTextIcon}>{`Unpaid bills${bills.length ? ` (${bills.length})` : ""}`}</CardHeading>}>
         {bills.length === 0 ? (
-          <Empty>No unpaid bills. 👍</Empty>
+          <EmptyState icon={ThumbsUpIcon} title="No unpaid bills." tone="good" />
         ) : (
           <div className="overflow-x-auto">
             <table className="tbl">
@@ -209,18 +214,18 @@ export default async function CustomerLedgerPage({ params, searchParams }: PageP
                 {bp.rows.map((b) => {
                   const late = b.daysLate ?? -1;
                   return (
-                    <tr key={b.id} className={late > 0 ? "bg-red-50/40" : "hover:bg-slate-50"}>
+                    <tr key={b.id} className={late > 0 ? "bg-red-50/40 dark:bg-red-500/5" : undefined}>
                       <td>
-                        <Link className="font-medium text-sky-700 hover:underline" href={docHref("sales_invoice", b.id)}>
+                        <Link className="font-medium text-sky-700 underline-offset-4 hover:underline dark:text-sky-400" href={docHref("sales_invoice", b.id)}>
                           {b.no}
                         </Link>
                       </td>
-                      <td className="whitespace-nowrap text-slate-600">{b.date}</td>
-                      <td className="whitespace-nowrap text-slate-600">{b.dueDate ?? "—"}</td>
+                      <td className="whitespace-nowrap text-muted-foreground">{b.date}</td>
+                      <td className="whitespace-nowrap text-muted-foreground">{b.dueDate ?? "—"}</td>
                       <td className="num">
                         <Money v={b.total} />
                       </td>
-                      <td className="num text-emerald-700">{b.total - b.open > 0 ? <Money v={b.total - b.open} /> : <span className="text-slate-300">—</span>}</td>
+                      <td className="num text-emerald-700">{b.total - b.open > 0 ? <Money v={b.total - b.open} /> : <span className="text-muted-foreground/40">—</span>}</td>
                       <td className="num font-semibold">
                         <Money v={b.open} />
                       </td>
@@ -236,12 +241,7 @@ export default async function CustomerLedgerPage({ params, searchParams }: PageP
                         )}
                       </td>
                       <td className="num no-print">
-                        <Link
-                          href={`/docs/receipt/new?from=${b.id}`}
-                          className="inline-flex items-center rounded-md border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-700 hover:bg-sky-100"
-                        >
-                          Receive →
-                        </Link>
+                        <NextActionLink href={`/docs/receipt/new?from=${b.id}`}>Receive</NextActionLink>
                       </td>
                     </tr>
                   );
@@ -267,7 +267,7 @@ export default async function CustomerLedgerPage({ params, searchParams }: PageP
         )}
         <Pager page={bp.page} pages={bp.pages} total={bp.total} size={bp.size} href={(p) => linkTo({ bpage: p })} />
         {advance > 0 && (
-          <p className="border-t border-slate-100 bg-emerald-50/60 px-4 py-2.5 text-xs text-emerald-800">
+          <p className="border-t bg-emerald-50/60 px-4 py-2.5 text-xs text-emerald-800 dark:bg-emerald-500/10 dark:text-emerald-300">
             {fmtMoney(advance)} paid in advance is waiting to be used on the next bill.
           </p>
         )}
@@ -276,31 +276,35 @@ export default async function CustomerLedgerPage({ params, searchParams }: PageP
       {/* ───── Khata ───── */}
       <Card
         title={
-          <span className="flex flex-wrap items-center justify-between gap-2">
-            <span>Ledger (khata) — every bill, payment and return</span>
-            <form method="get" className="no-print flex flex-wrap items-center gap-2 text-xs font-normal">
-              <label className="text-slate-500" htmlFor="lf">
-                From
-              </label>
-              <input id="lf" type="date" name="from" defaultValue={from} className="rounded-md border border-slate-300 px-2 py-1" />
-              <label className="text-slate-500" htmlFor="lt">
-                To
-              </label>
-              <input id="lt" type="date" name="to" defaultValue={to} className="rounded-md border border-slate-300 px-2 py-1" />
-              <button className="btn py-1 text-xs" type="submit">
-                Show
-              </button>
-              {(from || to) && (
-                <Link className="text-sky-700 hover:underline" href={base}>
-                  All time
-                </Link>
-              )}
-            </form>
-          </span>
+          <CardHeading
+            icon={BookOpenIcon}
+            right={
+              <form method="get" className="no-print flex flex-wrap items-center gap-2 text-xs font-normal">
+                <label className="text-muted-foreground" htmlFor="lf">
+                  From
+                </label>
+                <input id="lf" type="date" name="from" defaultValue={from} className="input h-8 w-auto px-2 text-xs" />
+                <label className="text-muted-foreground" htmlFor="lt">
+                  To
+                </label>
+                <input id="lt" type="date" name="to" defaultValue={to} className="input h-8 w-auto px-2 text-xs" />
+                <button className="btn h-8 text-xs" type="submit">
+                  Show
+                </button>
+                {(from || to) && (
+                  <Link className="btn h-8 border-transparent bg-transparent text-xs text-muted-foreground shadow-none hover:text-foreground" href={base}>
+                    <XIcon /> All time
+                  </Link>
+                )}
+              </form>
+            }
+          >
+            Ledger (khata) — every bill, payment and return
+          </CardHeading>
         }
       >
         {entries.length === 0 ? (
-          <Empty>No bills or payments yet.</Empty>
+          <EmptyState icon={FileTextIcon} title="No bills or payments yet." />
         ) : (
           <div className="overflow-x-auto">
             <table className="tbl">
@@ -316,7 +320,7 @@ export default async function CustomerLedgerPage({ params, searchParams }: PageP
               </thead>
               <tbody>
                 {kp.page > 1 && kp.rows.length > 0 && (
-                  <tr className="bg-slate-50 text-slate-600">
+                  <tr className="bg-muted/50 text-muted-foreground">
                     <td className="whitespace-nowrap">{kp.rows[0].date}</td>
                     <td colSpan={4} className="italic">
                       Brought forward from page {kp.page - 1}
@@ -327,7 +331,7 @@ export default async function CustomerLedgerPage({ params, searchParams }: PageP
                   </tr>
                 )}
                 {from && kp.page === 1 && (
-                  <tr className="bg-slate-50 text-slate-600">
+                  <tr className="bg-muted/50 text-muted-foreground">
                     <td className="whitespace-nowrap">{from}</td>
                     <td colSpan={4} className="italic">
                       Opening balance
@@ -339,7 +343,7 @@ export default async function CustomerLedgerPage({ params, searchParams }: PageP
                 )}
                 {shown.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="py-6 text-center text-slate-500">
+                    <td colSpan={6} className="py-8 text-center text-muted-foreground">
                       Nothing in this period.
                     </td>
                   </tr>
@@ -358,19 +362,19 @@ export default async function CustomerLedgerPage({ params, searchParams }: PageP
                           ? `Goods back from ${e.returnFor ?? "bill"}`
                           : "";
                   return (
-                    <tr key={e.key} className={e.reversal ? "text-slate-400" : "hover:bg-slate-50"}>
+                    <tr key={e.key} className={e.reversal ? "text-muted-foreground/70" : undefined}>
                       <td className="whitespace-nowrap">{e.date}</td>
                       <td className="whitespace-nowrap">
                         <Badge label={e.reversal ? `${t.label} cancelled` : t.label} tone={e.reversal ? "gray" : t.tone} />{" "}
                         {isDocKind(e.type) ? (
-                          <Link className="font-medium text-sky-700 hover:underline" href={docHref(e.type, e.id)}>
+                          <Link className="font-medium text-sky-700 underline-offset-4 hover:underline dark:text-sky-400" href={docHref(e.type, e.id)}>
                             {e.no}
                           </Link>
                         ) : (
                           e.no
                         )}
                       </td>
-                      <td className="text-xs text-slate-500">{details}</td>
+                      <td className="text-xs text-muted-foreground">{details}</td>
                       <td className="num whitespace-nowrap">{e.amount > 0 ? <Money v={e.amount} /> : ""}</td>
                       <td className="num whitespace-nowrap text-emerald-700">{e.amount < 0 ? <Money v={-e.amount} /> : ""}</td>
                       <td className="num whitespace-nowrap">
@@ -399,19 +403,19 @@ export default async function CustomerLedgerPage({ params, searchParams }: PageP
         )}
         <Pager page={kp.page} pages={kp.pages} total={kp.total} size={kp.size} href={(p) => linkTo({ page: p, all: null })} />
         {(kp.pages > 1 || showAll) && (
-          <div className="no-print border-t border-slate-100 px-4 py-2 text-xs">
+          <div className="no-print border-t px-4 py-2 text-xs">
             {showAll ? (
-              <Link className="text-sky-700 hover:underline" href={linkTo({ all: null, page: null })}>
+              <Link className="font-medium text-sky-700 hover:underline dark:text-sky-400" href={linkTo({ all: null, page: null })}>
                 Show {PAGE_SIZE} per page
               </Link>
             ) : (
-              <Link className="text-sky-700 hover:underline" href={linkTo({ all: 1, page: null })}>
+              <Link className="font-medium text-sky-700 hover:underline dark:text-sky-400" href={linkTo({ all: 1, page: null })}>
                 Show all {shown.length} entries (for printing)
               </Link>
             )}
           </div>
         )}
-        <p className="border-t border-slate-100 px-4 py-2.5 text-xs text-slate-500">
+        <p className="border-t px-4 py-2.5 text-xs text-muted-foreground">
           <b>Bill (+)</b> adds to what the shop owes. <b>Paid / Return (−)</b> reduces it. <b>Balance</b> is what they owe after each entry; “adv” means
           they’ve paid in advance.
         </p>

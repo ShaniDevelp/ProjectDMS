@@ -1,10 +1,14 @@
 "use client";
 
+import { CheckIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { Fragment, useState, useTransition } from "react";
 import { saveMasterAction } from "@/app/actions";
+import { Checkbox } from "@/components/ui/checkbox";
 import type { MasterKind } from "@/lib/docs-meta";
+import { toast } from "@/lib/toast";
 import { flashHref } from "./Flash";
+import { FormAlert, PendingButton } from "./FormBits";
 
 type Opt = { id: number; name: string };
 type FieldDef =
@@ -137,6 +141,12 @@ function fields(
         { k: "name", label: "Name", type: "text", required: true },
         { k: "phone", label: "Phone", type: "text" },
         { k: "address", label: "Address", type: "text" },
+        {
+          k: "leadDays",
+          label: "Delivery time (days)",
+          type: "number",
+          hint: "Days from ordering until goods arrive. Smart reorder uses it.",
+        },
       ];
     case "warehouses":
       return [
@@ -171,9 +181,20 @@ function fields(
   }
 }
 
+/** "Customer saved", "Item saved"… for the quick-add popups. */
+const SAVED_LABEL: Record<MasterKind, string> = {
+  customers: "Customer",
+  items: "Item",
+  suppliers: "Supplier",
+  warehouses: "Warehouse",
+  salespersons: "Salesperson",
+  territories: "Area",
+};
+
 const DEFAULTS: Record<string, unknown> = {
   active: true,
   pcsPerCarton: 1,
+  leadDays: 3,
   kind: "godown",
   creditDays: 0,
 };
@@ -233,15 +254,24 @@ export function MasterForm({
     );
     if (empty.length) {
       setMissing(new Set(empty.map((f) => f.k)));
-      setError(`Please fill in: ${empty.map((f) => f.label).join(", ")}.`);
+      const msg = `Please fill in: ${empty.map((f) => f.label).join(", ")}.`;
+      toast.error(msg);
+      setError(msg);
       return;
     }
     start(async () => {
       setError(null);
       const res = await saveMasterAction(kind, v, editId ?? undefined);
-      if (!res.ok) return setError(res.error);
-      if (onSaved) return onSaved(res.row ?? {});
+      if (!res.ok) {
+        toast.error(res.error);
+        return setError(res.error);
+      }
       const name = String(v.name ?? "").trim();
+      if (onSaved) {
+        toast.success(`${SAVED_LABEL[kind]} saved${name ? `: ${name}` : ""}`);
+        return onSaved(res.row ?? {});
+      }
+      // Navigating with a ?msg= flash shows the success toast.
       router.push(
         flashHref(
           returnHref ?? `/masters/${kind}`,
@@ -278,17 +308,16 @@ export function MasterForm({
           >
             {f.type === "bool" ? (
               // Only the box toggles; the text is a plain caption (still announced via aria-labelledby).
-              <div className="flex items-center gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  className="h-4 w-4 cursor-pointer accent-sky-600"
+              <div className="flex items-center gap-2.5 rounded-lg border bg-muted/30 px-3 py-2.5 text-sm">
+                <Checkbox
+                  className="cursor-pointer bg-card"
                   aria-labelledby={`mf-${kind}-${f.k}`}
                   checked={Boolean(v[f.k])}
-                  onChange={(e) =>
-                    setV((s) => ({ ...s, [f.k]: e.target.checked }))
+                  onCheckedChange={(c) =>
+                    setV((s) => ({ ...s, [f.k]: c === true }))
                   }
                 />
-                <span id={`mf-${kind}-${f.k}`} className="select-none">
+                <span id={`mf-${kind}-${f.k}`} className="select-none font-medium">
                   {f.label}
                 </span>
               </div>
@@ -296,12 +325,13 @@ export function MasterForm({
               <>
                 <label className="label">
                   {f.label}
-                  {isRequired(f) && <span className="text-red-600"> *</span>}
+                  {isRequired(f) && <span className="text-destructive"> *</span>}
                 </label>
                 {f.type === "suggest" ? (
                   <>
                     <input
                       className={`input ${missing.has(f.k) ? "border-red-400 bg-red-50/40" : ""}`}
+                      aria-invalid={missing.has(f.k) || undefined}
                       list={`mf-${kind}-${f.k}-list`}
                       placeholder={f.placeholder}
                       autoComplete="off"
@@ -324,12 +354,14 @@ export function MasterForm({
                             key={t}
                             type="button"
                             onClick={() => update(f.k, on ? "" : t)}
-                            className={`rounded-full border px-2 py-0.5 text-[11px] ${
+                            aria-pressed={on}
+                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
                               on
                                 ? "border-sky-500 bg-sky-50 text-sky-800"
-                                : "border-slate-200 text-slate-600 hover:border-sky-300 hover:text-sky-700"
+                                : "bg-card text-muted-foreground hover:border-sky-300 hover:text-sky-700"
                             }`}
                           >
+                            {on && <CheckIcon className="size-3" aria-hidden />}
                             {t}
                           </button>
                         );
@@ -350,20 +382,21 @@ export function MasterForm({
                   </select>
                 ) : (
                   <input
-                    className={`input ${missing.has(f.k) ? "border-red-400 bg-red-50/40" : ""}`}
+                    className={`input ${missing.has(f.k) ? "border-red-400 bg-red-50/40" : ""} ${f.type === "number" ? "tabular-nums" : ""}`}
+                    aria-invalid={missing.has(f.k) || undefined}
                     inputMode={f.type === "number" ? "decimal" : undefined}
                     value={String(v[f.k] ?? "")}
                     onChange={(e) => update(f.k, e.target.value)}
                   />
                 )}
                 {missing.has(f.k) ? (
-                  <div className="mt-0.5 text-xs font-medium text-red-600">
+                  <div className="mt-1 text-xs font-medium text-destructive animate-in fade-in-0 slide-in-from-top-1">
                     {f.label} is required
                   </div>
                 ) : (
                   "hint" in f &&
                   f.hint && (
-                    <div className="mt-0.5 text-xs text-slate-500">
+                    <div className="mt-1 text-xs text-muted-foreground">
                       {f.hint}
                     </div>
                   )
@@ -382,30 +415,18 @@ export function MasterForm({
           )}
         </Fragment>
       ))}
-      {error && (
-        <div
-          className={`rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 ${grid ? "sm:col-span-2" : ""}`}
-        >
-          {error}
-        </div>
-      )}
+      <FormAlert className={grid ? "sm:col-span-2" : undefined}>{error}</FormAlert>
       <div
-        className={`flex gap-2 ${grid ? "justify-end border-t border-slate-100 pt-3 sm:col-span-2" : ""}`}
+        className={`flex flex-wrap gap-2 ${grid ? "justify-end border-t pt-4 sm:col-span-2" : ""}`}
       >
         {onCancel && (
-          <button type="button" className="btn" onClick={onCancel}>
+          <button type="button" className="btn" disabled={pending} onClick={onCancel}>
             Cancel
           </button>
         )}
-        <button className="btn-primary" disabled={pending}>
-          {pending
-            ? "Saving…"
-            : editId
-              ? "Save changes"
-              : popup
-                ? "Save & select"
-                : "Add"}
-        </button>
+        <PendingButton pending={pending} pendingLabel="Saving…">
+          {editId ? "Save changes" : popup ? "Save & select" : "Add"}
+        </PendingButton>
         {editId && !popup && !onCancel && (
           <button
             type="button"
@@ -444,7 +465,7 @@ function MarginBox({
     typing ?? (pct === null ? "" : String(Math.round(pct * 100) / 100));
   const tone =
     pct === null
-      ? "border-slate-200 bg-slate-50"
+      ? "bg-muted/40"
       : profit < 0
         ? "border-red-200 bg-red-50"
         : "border-emerald-200 bg-emerald-50";
@@ -457,9 +478,9 @@ function MarginBox({
       <div className="flex flex-wrap items-end gap-3">
         <div>
           <label className="label">Your margin %</label>
-          <div className="flex items-center overflow-hidden rounded-md border border-slate-300 bg-white focus-within:border-sky-500">
+          <div className="flex h-9 items-center overflow-hidden rounded-md border border-input bg-card shadow-xs focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/40">
             <input
-              className="w-20 px-2 py-1.5 text-right font-semibold tabular-nums outline-none"
+              className="w-20 bg-transparent px-2 text-right font-semibold tabular-nums outline-none disabled:cursor-not-allowed"
               inputMode="decimal"
               placeholder={buy > 0 ? "0" : "–"}
               disabled={buy <= 0}
@@ -474,14 +495,14 @@ function MarginBox({
                   onSell(String(Math.round(buy * (1 + p / 100) * 100) / 100));
               }}
             />
-            <span className="border-l border-slate-200 bg-slate-50 px-2 py-1.5 text-sm text-slate-500">
+            <span className="flex h-full items-center border-l bg-muted px-2 text-sm text-muted-foreground">
               %
             </span>
           </div>
         </div>
         <div className="pb-1 text-sm">
           {pct === null ? (
-            <span className="text-slate-500">
+            <span className="text-muted-foreground">
               Enter buying and selling rate to see what you earn.
             </span>
           ) : (
@@ -497,7 +518,7 @@ function MarginBox({
                 piece ({pct.toFixed(1)}% on buying price)
               </div>
               {ppc > 1 && (
-                <div className="text-xs text-slate-600">
+                <div className="text-xs text-muted-foreground">
                   = {rs(Math.abs(profit) * ppc)} per carton of {ppc}
                 </div>
               )}
@@ -505,7 +526,7 @@ function MarginBox({
           )}
         </div>
       </div>
-      <div className="mt-1 text-xs text-slate-500">
+      <div className="mt-1 text-xs text-muted-foreground">
         Type a % to fill the selling rate, or change the selling rate to see the
         %.
       </div>

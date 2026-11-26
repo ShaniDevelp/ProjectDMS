@@ -1,10 +1,12 @@
 "use client";
 
+import { CheckIcon, Loader2Icon, PrinterIcon, RotateCcwIcon, Trash2Icon } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { docAction } from "@/app/actions";
 import { CANCEL_EFFECT, DOC_META, docHref, type DocKind } from "@/lib/docs-meta";
+import { toast } from "@/lib/toast";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { flashHref } from "./Flash";
 
@@ -31,8 +33,10 @@ export function useDocCommand(kind: DocKind, id: number, no: string, returnTo: "
         // Inside a popup: keep it open and show why. Without one: open an info popup with the reason.
         setError(res.error);
         setAsk((a) => a ?? cmd);
+        toast.error(res.error);
         return;
       }
+      // Success toast comes from the ?msg= on the page we land on (Flash).
       setAsk(null);
       const msg: Record<Command, string> = {
         submit: `${no} confirmed.`,
@@ -78,7 +82,7 @@ export function useDocCommand(kind: DocKind, id: number, no: string, returnTo: "
         onConfirm={() => run("cancel")}
         onClose={close}
       >
-        <p className="font-medium text-slate-800">{CANCEL_EFFECT[kind]}</p>
+        <p className="font-medium text-foreground">{CANCEL_EFFECT[kind]}</p>
         <p>The document stays in the list marked “Cancelled”, so your history is complete. This can’t be undone; to redo it, create a new one.</p>
       </ConfirmDialog>
 
@@ -138,9 +142,11 @@ export function DocActions({
       {status === "draft" && (
         <>
           <button className="btn-primary" disabled={pending} onClick={() => run("submit")}>
+            {pending ? <Loader2Icon className="animate-spin" /> : <CheckIcon />}
             Confirm
           </button>
           <button className="btn-danger" disabled={pending} onClick={() => ask("delete")}>
+            <Trash2Icon />
             Delete draft
           </button>
         </>
@@ -154,11 +160,13 @@ export function DocActions({
         ))}
       {status === "submitted" && canClose && (
         <button className="btn" disabled={pending} onClick={() => (closed ? run("reopen") : ask("close"))}>
+          {closed && (pending ? <Loader2Icon className="animate-spin" /> : <RotateCcwIcon />)}
           {closed ? "Reopen" : "Close (stop delivery)"}
         </button>
       )}
       {status === "submitted" && printable && (
         <button className="btn" onClick={() => window.print()}>
+          <PrinterIcon />
           Print
         </button>
       )}
@@ -186,7 +194,7 @@ export function DocRowDelete({ kind, id, no, status }: { kind: DocKind; id: numb
         aria-label={label}
         disabled={pending}
         onClick={() => (status === "draft" ? ask("delete") : setInfo(true))}
-        className="rounded-md p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
+        className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
       >
         <TrashIcon />
       </button>
@@ -205,7 +213,7 @@ export function DocRowDelete({ kind, id, no, status }: { kind: DocKind; id: numb
       >
         <p>It is already confirmed, so it has changed stock or balances. Deleting it would leave your books wrong.</p>
         <p>
-          <b className="text-slate-800">Cancel</b> it instead: {CANCEL_EFFECT[kind].charAt(0).toLowerCase() + CANCEL_EFFECT[kind].slice(1)} It stays in the
+          <b className="text-foreground">Cancel</b> it instead: {CANCEL_EFFECT[kind].charAt(0).toLowerCase() + CANCEL_EFFECT[kind].slice(1)} It stays in the
           list marked “Cancelled” for your records.
         </p>
       </ConfirmDialog>
@@ -221,9 +229,5 @@ export function DocRowDelete({ kind, id, no, status }: { kind: DocKind; id: numb
 }
 
 export function TrashIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
-      <path d="M4 7h16M10 11v6m4-6v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
+  return <Trash2Icon className="size-4" aria-hidden />;
 }

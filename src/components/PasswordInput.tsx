@@ -1,5 +1,6 @@
 "use client";
 
+import { EyeIcon, EyeOffIcon } from "lucide-react";
 import { useState } from "react";
 
 /** Password field with a show/hide toggle. */
@@ -17,6 +18,7 @@ export function PasswordInput({
   placeholder?: string;
 }) {
   const [show, setShow] = useState(false);
+  const Icon = show ? EyeOffIcon : EyeIcon;
   return (
     <div className="relative">
       <input
@@ -28,15 +30,16 @@ export function PasswordInput({
         autoComplete={autoComplete}
         placeholder={placeholder}
         required
-        className="input pr-14"
+        className="input pr-10"
       />
       <button
         type="button"
         onClick={() => setShow((s) => !s)}
-        className="absolute inset-y-0 right-0 px-3 text-xs font-medium text-slate-500 hover:text-slate-800"
+        className="absolute inset-y-0 right-0 flex w-10 items-center justify-center rounded-r-md text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:text-foreground"
         aria-label={show ? "Hide password" : "Show password"}
+        aria-pressed={show}
       >
-        {show ? "Hide" : "Show"}
+        <Icon className="size-4" aria-hidden />
       </button>
     </div>
   );

@@ -1,6 +1,8 @@
+import { ArrowLeftIcon, CircleCheckIcon, PackageIcon, PhoneIcon, ReceiptTextIcon, RepeatIcon, StickyNoteIcon } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { CardHeading } from "@/components/DmsListKit";
 import { RepNotLinked } from "@/components/RepNotLinked";
 import { Badge, Card, PageHeader } from "@/components/ui";
 import { fmtMoney, fmtQty } from "@/lib/docs-meta";
@@ -27,46 +29,59 @@ export default async function RepOrderPage({ params, searchParams }: PageProps<"
         subtitle={`${o.customer} · ${o.date}`}
         actions={
           <>
-            <Link href="/rep/orders" className="btn">
-              All orders
+            <Link href="/rep/orders" className="btn h-10 flex-1 sm:flex-none">
+              <ArrowLeftIcon /> All orders
             </Link>
-            <Link href={`/rep/orders/new?customer=${o.customerId}`} className="btn-primary">
-              Order again
+            <Link href={`/rep/orders/new?customer=${o.customerId}`} className="btn-primary h-10 flex-1 sm:flex-none">
+              <RepeatIcon /> Order again
             </Link>
           </>
         }
       />
       {placed && (
-        <div className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
-          Order placed. Your administrator has been notified and will arrange delivery.
+        <div className="mb-4 flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 animate-in fade-in-0 slide-in-from-top-1 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300">
+          <CircleCheckIcon className="mt-0.5 size-4 shrink-0" aria-hidden />
+          <span>Order placed. Your administrator has been notified and will arrange delivery.</span>
         </div>
       )}
 
-      <div className="mb-4 flex flex-wrap items-center gap-x-6 gap-y-2 rounded-lg border border-slate-200 bg-white px-4 py-3 text-sm">
-        <Badge label={o.badge.label} tone={o.badge.tone} />
-        <span className="text-slate-500">
-          Total <b className="text-lg font-semibold tabular-nums text-slate-900">{fmtMoney(o.total)}</b>
-        </span>
-        {o.phone && (
-          <a className="text-sky-700 hover:underline" href={`tel:${o.phone}`}>
-            Call shop · {o.phone}
-          </a>
+      <div className="mb-4 rounded-xl border bg-card p-4 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="text-xs font-medium text-muted-foreground">Total</div>
+            <div className="text-2xl font-semibold tracking-tight tabular-nums text-foreground">{fmtMoney(o.total)}</div>
+          </div>
+          <Badge label={o.badge.label} tone={o.badge.tone} />
+        </div>
+        {(o.phone || o.remarks) && (
+          <div className="mt-3 grid gap-2 border-t pt-3 text-sm">
+            {o.phone && (
+              <a className="btn h-11 w-full sm:w-auto sm:justify-self-start" href={`tel:${o.phone}`}>
+                <PhoneIcon /> Call shop · {o.phone}
+              </a>
+            )}
+            {o.remarks && (
+              <p className="flex items-start gap-2 text-muted-foreground">
+                <StickyNoteIcon className="mt-0.5 size-4 shrink-0" aria-hidden />
+                <span className="min-w-0 break-words">Note: {o.remarks}</span>
+              </p>
+            )}
+          </div>
         )}
-        {o.remarks && <span className="basis-full text-slate-600">Note: {o.remarks}</span>}
       </div>
 
-      <Card title="Items">
-        <ul className="divide-y divide-slate-100 md:hidden">
+      <Card title={<CardHeading icon={PackageIcon}>Items</CardHeading>}>
+        <ul className="divide-y md:hidden">
           {o.lines.map((l) => (
             <li key={l.id} className="flex items-start justify-between gap-3 px-4 py-3">
               <div className="min-w-0">
-                <div className="font-medium text-slate-900">{l.item}</div>
-                <div className="text-xs text-slate-500">
+                <div className="font-medium text-foreground">{l.item}</div>
+                <div className="text-xs text-muted-foreground">
                   {fmtQty(l.qty, l.ppc)} × {fmtMoney(l.rate)}/pc
                 </div>
-                <div className={`text-xs ${l.invoiced >= l.qty ? "text-emerald-700" : "text-slate-400"}`}>{l.invoiced ? `Delivered ${fmtQty(l.invoiced, l.ppc)}` : "Not delivered yet"}</div>
+                <div className={`mt-0.5 text-xs ${l.invoiced >= l.qty ? "font-medium text-emerald-700" : "text-muted-foreground"}`}>{l.invoiced ? `Delivered ${fmtQty(l.invoiced, l.ppc)}` : "Not delivered yet"}</div>
               </div>
-              <div className="shrink-0 font-semibold tabular-nums text-slate-900">{fmtMoney(l.amount)}</div>
+              <div className="shrink-0 font-semibold tabular-nums text-foreground">{fmtMoney(l.amount)}</div>
             </li>
           ))}
         </ul>
@@ -86,12 +101,12 @@ export default async function RepOrderPage({ params, searchParams }: PageProps<"
                 <tr key={l.id}>
                   <td>
                     <div className="font-medium">{l.item}</div>
-                    <div className="text-xs text-slate-400">{l.code}</div>
+                    <div className="text-xs text-muted-foreground">{l.code}</div>
                   </td>
                   <td className="num whitespace-nowrap">{fmtQty(l.qty, l.ppc)}</td>
                   <td className="num">{fmtMoney(l.rate)}</td>
                   <td className="num whitespace-nowrap font-medium">{fmtMoney(l.amount)}</td>
-                  <td className={`num whitespace-nowrap ${l.invoiced >= l.qty ? "text-emerald-700" : "text-slate-500"}`}>{l.invoiced ? fmtQty(l.invoiced, l.ppc) : "—"}</td>
+                  <td className={`num whitespace-nowrap ${l.invoiced >= l.qty ? "text-emerald-700" : "text-muted-foreground"}`}>{l.invoiced ? fmtQty(l.invoiced, l.ppc) : "—"}</td>
                 </tr>
               ))}
             </tbody>
@@ -100,13 +115,13 @@ export default async function RepOrderPage({ params, searchParams }: PageProps<"
       </Card>
 
       {o.bills.length > 0 && (
-        <Card title="Bills raised for this order" className="mt-4">
-          <ul className="divide-y divide-slate-100">
+        <Card title={<CardHeading icon={ReceiptTextIcon}>Bills raised for this order</CardHeading>} className="mt-4">
+          <ul className="divide-y">
             {o.bills.map((b) => (
-              <li key={b.id} className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm">
+              <li key={b.id} className="flex min-h-14 items-center justify-between gap-3 px-4 py-2.5 text-sm">
                 <div className="min-w-0">
-                  <div className="font-medium text-slate-900">{b.no}</div>
-                  <div className="text-xs text-slate-500">{b.date}</div>
+                  <div className="font-medium text-foreground">{b.no}</div>
+                  <div className="text-xs text-muted-foreground">{b.date}</div>
                 </div>
                 <div className="shrink-0 text-right">
                   <div className="font-semibold tabular-nums">{fmtMoney(b.total)}</div>

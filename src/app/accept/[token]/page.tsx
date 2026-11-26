@@ -1,3 +1,4 @@
+import { ArrowLeftIcon, LinkIcon } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { AuthCard } from "@/components/AuthCard";
@@ -15,8 +16,14 @@ export default async function AcceptPage({ params }: PageProps<"/accept/[token]"
   if (!info) {
     return (
       <AuthCard title="This link no longer works" subtitle="It may have expired, already been used, or been replaced by a newer one.">
-        <p className="text-sm text-slate-600">Ask your administrator to send you a new link.</p>
-        <Link href="/login" className="btn mt-4 w-full">Go to sign in</Link>
+        <p className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-900">
+          <LinkIcon className="mt-0.5 size-4 shrink-0" aria-hidden />
+          Ask your administrator to send you a new link.
+        </p>
+        <Link href="/login" className="btn mt-4 h-10 w-full">
+          <ArrowLeftIcon aria-hidden />
+          Go to sign in
+        </Link>
       </AuthCard>
     );
   }

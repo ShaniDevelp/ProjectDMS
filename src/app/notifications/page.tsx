@@ -1,8 +1,10 @@
+import { BellOffIcon, SearchXIcon, SlidersHorizontalIcon, XIcon } from "lucide-react";
 import Link from "next/link";
 import { connection } from "next/server";
 import { activityDetail, ActivityIcon, ActivitySentence } from "@/components/ActivityItem";
+import { EmptyState, FilterField, SearchInput } from "@/components/DmsListKit";
 import { MarkAllReadButton } from "@/components/MarkAllReadButton";
-import { Card, Chips, Empty, PageHeader, Pager, Summary, withParams } from "@/components/ui";
+import { Card, Chips, PageHeader, Pager, Summary, withParams } from "@/components/ui";
 import { ACTIONS, activityTarget, AREAS, entityLabel, type Activity } from "@/lib/activity-meta";
 import { DOC_KINDS, MASTER_KINDS } from "@/lib/docs-meta";
 import { listActivity, SHOWS, type Show } from "@/server/activity";
@@ -74,15 +76,13 @@ export default async function NotificationsPage({ searchParams }: PageProps<"/no
       </div>
 
       <Card>
-        <form method="get" action={BASE} className="grid gap-3 border-b border-slate-200 p-3 text-sm sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-[minmax(220px,2fr)_repeat(5,minmax(130px,1fr))_auto]">
+        <form method="get" action={BASE} className="grid gap-3 border-b bg-muted/30 p-4 text-sm sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-[minmax(220px,2fr)_repeat(5,minmax(130px,1fr))_auto]">
           {f.show && <input type="hidden" name="show" value={f.show} />}
-          <label className="grid gap-1">
-            <span className="text-xs text-slate-500">Search</span>
-            <input type="search" name="q" defaultValue={f.q} placeholder="Doc no, shop, supplier, item, file…" className="input py-1.5" />
-          </label>
-          <label className="grid gap-1">
-            <span className="text-xs text-slate-500">About</span>
-            <select name="area" defaultValue={f.area} className="input py-1.5">
+          <FilterField label="Search">
+            <SearchInput name="q" defaultValue={f.q} placeholder="Doc no, shop, supplier, item, file…" />
+          </FilterField>
+          <FilterField label="About">
+            <select name="area" defaultValue={f.area} className="input">
               <option value="">Everything</option>
               <optgroup label="Area">
                 {Object.entries(AREAS).map(([k, a]) => (
@@ -106,10 +106,9 @@ export default async function NotificationsPage({ searchParams }: PageProps<"/no
                 ))}
               </optgroup>
             </select>
-          </label>
-          <label className="grid gap-1">
-            <span className="text-xs text-slate-500">What happened</span>
-            <select name="action" defaultValue={f.action} className="input py-1.5">
+          </FilterField>
+          <FilterField label="What happened">
+            <select name="action" defaultValue={f.action} className="input">
               <option value="">Any action</option>
               {Object.entries(ACTIONS).map(([k, a]) => (
                 <option key={k} value={k}>
@@ -117,10 +116,9 @@ export default async function NotificationsPage({ searchParams }: PageProps<"/no
                 </option>
               ))}
             </select>
-          </label>
-          <label className="grid gap-1">
-            <span className="text-xs text-slate-500">Done by</span>
-            <select name="actor" defaultValue={f.actor} className="input py-1.5">
+          </FilterField>
+          <FilterField label="Done by">
+            <select name="actor" defaultValue={f.actor} className="input">
               <option value="">Anyone</option>
               {data.actors.map((a) => (
                 <option key={a} value={a}>
@@ -128,22 +126,20 @@ export default async function NotificationsPage({ searchParams }: PageProps<"/no
                 </option>
               ))}
             </select>
-          </label>
-          <label className="grid gap-1">
-            <span className="text-xs text-slate-500">From</span>
-            <input type="date" name="from" defaultValue={f.from} className="input py-1.5" />
-          </label>
-          <label className="grid gap-1">
-            <span className="text-xs text-slate-500">To</span>
-            <input type="date" name="to" defaultValue={f.to} className="input py-1.5" />
-          </label>
+          </FilterField>
+          <FilterField label="From">
+            <input type="date" name="from" defaultValue={f.from} className="input" />
+          </FilterField>
+          <FilterField label="To">
+            <input type="date" name="to" defaultValue={f.to} className="input" />
+          </FilterField>
           <div className="flex items-end gap-2">
             <button className="btn" type="submit">
-              Apply
+              <SlidersHorizontalIcon /> Apply
             </button>
             {anyFilter && (
-              <Link className="pb-2 text-sky-700 hover:underline" href={BASE}>
-                Clear
+              <Link className="btn border-transparent bg-transparent text-muted-foreground shadow-none hover:text-foreground" href={BASE}>
+                <XIcon /> Clear
               </Link>
             )}
           </div>
@@ -158,25 +154,23 @@ export default async function NotificationsPage({ searchParams }: PageProps<"/no
         />
 
         {data.counts.all === 0 && !anyFilter ? (
-          <Empty>
-            Nothing has happened yet.
-            <div className="mt-1 text-xs text-slate-400">Every save, submit, cancel, delete and setup change will be listed here with who did it.</div>
-          </Empty>
+          <EmptyState icon={BellOffIcon} title="Nothing has happened yet.">
+            Every save, submit, cancel, delete and setup change will be listed here with who did it.
+          </EmptyState>
         ) : data.rows.length === 0 ? (
-          <Empty>
-            Nothing matches these filters.{" "}
-            <Link className="text-sky-700 hover:underline" href={BASE}>
-              Clear filters
+          <EmptyState icon={SearchXIcon} title="Nothing matches these filters.">
+            <Link className="btn mt-2" href={BASE}>
+              <XIcon /> Clear filters
             </Link>
-          </Empty>
+          </EmptyState>
         ) : (
           days.map((g) => (
             <section key={g.day}>
-              <h2 className="sticky top-0 z-10 border-b border-slate-100 bg-slate-50/95 px-4 py-1.5 text-xs font-semibold uppercase tracking-wide text-slate-500 md:top-14">
+              <h2 className="sticky top-0 z-10 border-b bg-muted/90 px-4 py-1.5 text-xs font-semibold tracking-wide text-muted-foreground uppercase backdrop-blur md:top-14">
                 {dayLabel(g.day, t)}
-                <span className="ml-2 font-normal normal-case tracking-normal text-slate-400">{g.rows.length}</span>
+                <span className="ml-2 font-normal tracking-normal text-muted-foreground/70 normal-case">{g.rows.length}</span>
               </h2>
-              <ul className="divide-y divide-slate-100">
+              <ul className="divide-y">
                 {g.rows.map((a) => {
                   const target = activityTarget(a);
                   const detail = activityDetail(a);
@@ -184,22 +178,22 @@ export default async function NotificationsPage({ searchParams }: PageProps<"/no
                     <>
                       <ActivityIcon action={a.action} />
                       <span className="min-w-0 flex-1">
-                        <span className="block text-sm text-slate-600">
+                        <span className="block text-sm text-muted-foreground">
                           <ActivitySentence a={a} />
                         </span>
-                        {detail && <span className="block truncate text-xs text-slate-500">{detail}</span>}
+                        {detail && <span className="mt-0.5 block truncate text-xs text-muted-foreground">{detail}</span>}
                       </span>
-                      <span className="flex shrink-0 items-center gap-2 text-xs text-slate-400">
+                      <span className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
                         <span className="tabular-nums">{timeOf(a.at)}</span>
                         <span className={`h-2 w-2 rounded-full ${a.read ? "bg-transparent" : "bg-sky-500"}`} aria-label={a.read ? undefined : "Unread"} />
                       </span>
                     </>
                   );
-                  const cls = `flex items-center gap-3 px-4 py-3 ${a.read ? "" : "bg-sky-50/40"}`;
+                  const cls = `flex items-center gap-3 px-4 py-3 transition-colors ${a.read ? "" : "bg-sky-50/50 dark:bg-sky-500/5"}`;
                   return (
                     <li key={a.id}>
                       {target ? (
-                        <a href={`/notifications/open/${a.id}`} className={`${cls} hover:bg-slate-50`} title="Open">
+                        <a href={`/notifications/open/${a.id}`} className={`${cls} hover:bg-muted/50`} title="Open">
                           {body}
                         </a>
                       ) : (

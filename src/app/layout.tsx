@@ -9,6 +9,8 @@ import { NotificationBell } from "@/components/NotificationBell";
 import { Sidebar } from "@/components/Sidebar";
 import { UserMenu } from "@/components/UserMenu";
 import { RoleShell } from "@/components/RoleShell";
+import { Toaster } from "@/components/ui/sonner";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { DELIVERY_HOME, deliveryMayVisit, isPublicPath, REP_HOME, repMayVisit } from "@/lib/roles";
 import { canUseApp, getCurrentUser, isDriver, isRep } from "@/server/auth/dal";
 import "./globals.css";
@@ -25,7 +27,8 @@ function Html({ children }: { children: ReactNode }) {
   return (
     <html lang="en" className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`} suppressHydrationWarning>
       <body className="min-h-full font-sans md:flex" suppressHydrationWarning>
-        {children}
+        <TooltipProvider delayDuration={300}>{children}</TooltipProvider>
+        <Toaster />
       </body>
     </html>
   );
@@ -105,17 +108,20 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
 
   return (
     <Html>
-      <Suspense fallback={<aside className="hidden w-60 shrink-0 bg-slate-900 md:block" />}>
+      <Suspense fallback={<aside className="hidden h-screen w-60 shrink-0 border-r border-slate-800 bg-slate-900 md:block" />}>
         <Sidebar />
       </Suspense>
-      <main className="min-w-0 flex-1 px-4 pb-5 pt-5 md:px-8 md:pt-0">
+      <main className="min-w-0 flex-1 px-4 pb-8 pt-5 md:px-8 md:pt-0">
         {/* Desktop top bar: notifications + who is signed in (phone has its own bar in the Sidebar) */}
-        <header className="no-print sticky top-0 z-30 -mx-8 mb-5 hidden h-14 items-center justify-end gap-2 border-b border-slate-200 bg-white/90 px-8 backdrop-blur md:flex">
-          <span className="mr-auto truncate text-sm font-medium text-slate-600">{user.distributorName}</span>
-          <Suspense fallback={<span className="h-9 w-9" />}>
+        <header className="no-print sticky top-0 z-30 -mx-8 mb-6 hidden h-16 items-center justify-end gap-2 border-b bg-background/80 px-8 backdrop-blur-md supports-[backdrop-filter]:bg-background/65 md:flex">
+          <span className="mr-auto flex min-w-0 items-center gap-2 text-sm font-medium text-muted-foreground">
+            <span className="size-2 shrink-0 rounded-full bg-emerald-500 shadow-[0_0_0_3px] shadow-emerald-500/15" aria-hidden />
+            <span className="truncate text-foreground">{user.distributorName}</span>
+          </span>
+          <Suspense fallback={<span className="size-9" />}>
             <NotificationBell />
           </Suspense>
-          <span className="mx-1 h-6 w-px bg-slate-200" aria-hidden />
+          <span className="mx-1 h-6 w-px bg-border" aria-hidden />
           <UserMenu name={user.name} role={user.role} email={user.email} />
         </header>
         <Suspense fallback={null}>

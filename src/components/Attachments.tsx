@@ -1,7 +1,10 @@
 "use client";
 
+import { Loader2Icon, UploadIcon, XIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import type { DocKind } from "@/lib/docs-meta";
+import { toast } from "@/lib/toast";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { Modal } from "./Modal";
 
 export const MAX_BYTES = 10 * 1024 * 1024;
@@ -79,21 +82,21 @@ function DropZone({ onFiles, busy }: { onFiles: (files: FileList) => void; busy?
         setOver(false);
         if (e.dataTransfer.files.length) onFiles(e.dataTransfer.files);
       }}
-      className={`flex cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border-2 border-dashed px-4 py-5 text-center transition ${
-        over ? "border-sky-400 bg-sky-50" : "border-slate-200 hover:border-sky-300 hover:bg-slate-50"
+      className={`flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed px-4 py-5 text-center outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50 ${
+        over ? "border-primary bg-accent" : "border-border hover:border-primary/50 hover:bg-muted/50"
       }`}
     >
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="text-slate-400" aria-hidden>
-        <path d="M12 16V4m0 0-4 4m4-4 4 4M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-      <div className="text-sm text-slate-700">
+      <span className="mb-1 flex size-9 items-center justify-center rounded-full bg-muted text-muted-foreground">
+        {busy ? <Loader2Icon className="size-4 animate-spin" /> : <UploadIcon className="size-4" />}
+      </span>
+      <div className="text-sm text-foreground">
         {busy ? "Uploading…" : (
           <>
-            <span className="font-medium text-sky-700">Click to upload</span> or drag files here
+            <span className="font-medium text-primary">Click to upload</span> or drag files here
           </>
         )}
       </div>
-      <div className="text-xs text-slate-500">Photos, PDF, Word, Excel or any file · up to 10 MB each</div>
+      <div className="text-xs text-muted-foreground">Photos, PDF, Word, Excel or any file · up to 10 MB each</div>
       <input
         ref={input}
         type="file"
@@ -115,17 +118,17 @@ export function FileList({ files, onOpen, onRemove, removing }: { files: View[];
       {files.map((f) => {
         const badge = fileBadge(f.name, f.mime);
         return (
-          <li key={f.key} className="group flex items-center gap-3 rounded-lg border border-slate-200 bg-white p-2 hover:border-sky-300">
+          <li key={f.key} className="group flex items-center gap-3 rounded-lg border bg-card p-2 shadow-xs transition-colors hover:border-primary/40">
             <button type="button" onClick={() => onOpen(f)} className="flex min-w-0 flex-1 items-center gap-3 text-left" title="Click to preview">
               {isImage(f.mime) ? (
                 // eslint-disable-next-line @next/next/no-img-element
-                <img src={f.url} alt="" className="h-11 w-11 shrink-0 rounded-md border border-slate-100 object-cover" />
+                <img src={f.url} alt="" className="h-11 w-11 shrink-0 rounded-md border object-cover" />
               ) : (
                 <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-[11px] font-bold ${badge.cls}`}>{badge.label}</span>
               )}
               <span className="min-w-0">
-                <span className="block truncate text-sm font-medium text-slate-800 group-hover:text-sky-700">{f.name}</span>
-                <span className="block text-xs text-slate-500">{fmtSize(f.size)} · click to preview</span>
+                <span className="block truncate text-sm font-medium text-foreground group-hover:text-primary">{f.name}</span>
+                <span className="block text-xs text-muted-foreground">{fmtSize(f.size)} · click to preview</span>
               </span>
             </button>
             {onRemove && (
@@ -133,10 +136,11 @@ export function FileList({ files, onOpen, onRemove, removing }: { files: View[];
                 type="button"
                 disabled={removing === f.key}
                 onClick={() => onRemove(f)}
-                className="rounded p-1 text-slate-300 hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
+                className="rounded-md p-1.5 text-muted-foreground/60 transition-colors hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
                 title="Remove"
+                aria-label={`Remove ${f.name}`}
               >
-                ✕
+                {removing === f.key ? <Loader2Icon className="size-4 animate-spin" /> : <XIcon className="size-4" />}
               </button>
             )}
           </li>
@@ -153,17 +157,17 @@ export function PreviewBody({ file }: { file: View }) {
     // eslint-disable-next-line @next/next/no-img-element
     <img src={file.url} alt={file.name} className="mx-auto max-h-[70vh] rounded-md object-contain" />
   ) : m === "application/pdf" ? (
-    <iframe src={file.url} title={file.name} className="h-[70vh] w-full rounded-md border border-slate-200" />
+    <iframe src={file.url} title={file.name} className="h-[70vh] w-full rounded-md border" />
   ) : m.startsWith("video/") ? (
     <video src={file.url} controls className="mx-auto max-h-[70vh] w-full rounded-md bg-black" />
   ) : m.startsWith("audio/") ? (
     <audio src={file.url} controls className="w-full" />
   ) : m === "text/plain" ? (
-    <iframe src={file.url} title={file.name} sandbox="" className="h-[60vh] w-full rounded-md border border-slate-200 bg-white" />
+    <iframe src={file.url} title={file.name} sandbox="" className="h-[60vh] w-full rounded-md border bg-white" />
   ) : (
     <div className="flex flex-col items-center gap-3 py-10 text-center">
       <span className={`flex h-16 w-16 items-center justify-center rounded-xl text-sm font-bold ${fileBadge(file.name, m).cls}`}>{fileBadge(file.name, m).label}</span>
-      <p className="text-sm text-slate-600">This file type can&apos;t be previewed in the browser.</p>
+      <p className="text-sm text-muted-foreground">This file type can&apos;t be previewed in the browser.</p>
       <a href={file.downloadUrl} download={file.name} className="btn-primary">
         Download to open
       </a>
@@ -175,10 +179,10 @@ export function FileLinks({ file }: { file: View }) {
   return (
     <span className="flex items-center gap-3">
       {fmtSize(file.size)}
-      <a href={file.downloadUrl} download={file.name} className="font-medium text-sky-700 hover:underline">
+      <a href={file.downloadUrl} download={file.name} className="font-medium text-primary hover:underline">
         Download
       </a>
-      <a href={file.url} target="_blank" rel="noreferrer" className="font-medium text-sky-700 hover:underline">
+      <a href={file.url} target="_blank" rel="noreferrer" className="font-medium text-primary hover:underline">
         Open in new tab
       </a>
     </span>
@@ -223,7 +227,11 @@ export function PendingAttachments({ files, onChange }: { files: File[]; onChang
         onFiles={(fl) => {
           const { ok, bad } = accept(fl);
           setErrors(bad);
-          if (ok.length) onChange([...files, ...ok]);
+          bad.forEach((b) => toast.error(b));
+          if (ok.length) {
+            onChange([...files, ...ok]);
+            toast.success(ok.length === 1 ? `${ok[0].name} added` : `${ok.length} files added`);
+          }
         }}
       />
       {errors.map((e) => (
@@ -265,22 +273,31 @@ export function DocAttachments({ kind, id, initial }: { kind: DocKind; id: numbe
       const { ok, bad } = accept(fl);
       const failed = ok.length ? await uploadFiles(kind, id, ok) : [];
       setErrors([...bad, ...failed]);
+      [...bad, ...failed].forEach((e) => toast.error(e));
+      const uploaded = ok.length - failed.length;
+      if (uploaded > 0) toast.success(uploaded === 1 ? "File uploaded" : `${uploaded} files uploaded`);
       await refresh();
     });
 
+  const [asking, setAsking] = useState<View | null>(null);
   const remove = async (v: View) => {
-    if (!confirm(`Remove ${v.name}?`)) return;
+    setAsking(null);
     setRemoving(v.key);
     const res = await fetch(`/api/attachments/${v.key}`, { method: "DELETE" });
     setRemoving(null);
-    if (res.ok) setList((l) => l.filter((a) => String(a.id) !== v.key));
-    else setErrors([`Could not remove ${v.name}`]);
+    if (res.ok) {
+      setList((l) => l.filter((a) => String(a.id) !== v.key));
+      toast.success(`${v.name} removed`);
+    } else {
+      setErrors([`Could not remove ${v.name}`]);
+      toast.error(`Could not remove ${v.name}`);
+    }
   };
 
   return (
     <div className="space-y-3 p-4">
-      <FileList files={list.map(savedView)} onOpen={setOpen} onRemove={remove} removing={removing} />
-      {list.length === 0 && <p className="text-sm text-slate-500">No proof attached yet.</p>}
+      <FileList files={list.map(savedView)} onOpen={setOpen} onRemove={setAsking} removing={removing} />
+      {list.length === 0 && <p className="text-sm text-muted-foreground">No proof attached yet.</p>}
       <DropZone onFiles={add} busy={busy} />
       {errors.map((e) => (
         <p key={e} className="text-xs text-red-600">
@@ -288,6 +305,16 @@ export function DocAttachments({ kind, id, initial }: { kind: DocKind; id: numbe
         </p>
       ))}
       <Preview file={open} onClose={() => setOpen(null)} />
+      <ConfirmDialog
+        open={!!asking}
+        title={`Remove ${asking?.name ?? "file"}?`}
+        confirmLabel="Remove file"
+        tone="danger"
+        onConfirm={() => asking && remove(asking)}
+        onClose={() => setAsking(null)}
+      >
+        <p>The file is deleted from this document permanently.</p>
+      </ConfirmDialog>
     </div>
   );
 }

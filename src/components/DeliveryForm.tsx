@@ -1,10 +1,13 @@
 "use client";
 
+import { BanknoteIcon, CheckIcon, CircleAlertIcon, CircleCheckIcon, CircleXIcon, ClockIcon, CoinsIcon, InfoIcon, Loader2Icon, PackageCheckIcon, PackageXIcon, Undo2Icon, type LucideIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { useState, useTransition, type ReactNode } from "react";
 import { completeDeliveryAction } from "@/app/delivery-actions";
 import { SHORT_REASONS } from "@/lib/delivery-meta";
 import { fmtMoney, fmtQty } from "@/lib/docs-meta";
+import { toast } from "@/lib/toast";
+import { cn } from "@/lib/utils";
 import { flashHref } from "./Flash";
 
 type Line = { id: number; item: string; code: string; ppc: number; planned: number; rate: number };
@@ -14,6 +17,81 @@ const PAY = [
   ["credit", "Credit", "Shop pays later"],
   ["part", "Part paid", "Some now, rest later"],
 ] as const;
+
+const PAY_ICON: Record<(typeof PAY)[number][0], LucideIcon> = { full: BanknoteIcon, credit: ClockIcon, part: CoinsIcon };
+
+/** Colour per choice: selected look (border/bg/ring), icon chip and check mark. */
+const TONE = {
+  green: { on: "border-emerald-500 bg-emerald-50 ring-emerald-500/30 dark:bg-emerald-500/10", chip: "bg-emerald-600 text-white", check: "bg-emerald-600" },
+  amber: { on: "border-amber-500 bg-amber-50 ring-amber-500/30 dark:bg-amber-500/10", chip: "bg-amber-500 text-white", check: "bg-amber-500" },
+  red: { on: "border-red-500 bg-red-50 ring-red-500/30 dark:bg-red-500/10", chip: "bg-red-600 text-white", check: "bg-red-600" },
+  blue: { on: "border-sky-500 bg-sky-50 ring-sky-500/30 dark:bg-sky-500/10", chip: "bg-sky-600 text-white", check: "bg-sky-600" },
+} as const;
+
+/** One big tappable radio card. The selected one gets a thick coloured border, tint, ring and a check mark. */
+function Choice({
+  selected,
+  onPick,
+  icon: Icon,
+  title,
+  desc,
+  tone,
+  compact,
+}: {
+  selected: boolean;
+  onPick: () => void;
+  icon: LucideIcon;
+  title: string;
+  desc: string;
+  tone: keyof typeof TONE;
+  /** Payment row: three across on a phone, so the description hides until sm. */
+  compact?: boolean;
+}) {
+  const t = TONE[tone];
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={selected}
+      onClick={onPick}
+      className={cn(
+        "relative flex min-h-14 w-full rounded-xl border-2 text-left transition-all outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 active:scale-[0.98]",
+        compact ? "flex-col items-start gap-1.5 p-2.5 sm:p-3" : "items-center gap-3 p-3",
+        selected ? cn(t.on, "shadow-sm ring-4") : "border-border bg-card hover:border-muted-foreground/40 hover:bg-accent/50",
+      )}
+    >
+      <span className={cn("grid size-9 shrink-0 place-items-center rounded-lg transition-colors", selected ? t.chip : "bg-muted text-muted-foreground")}>
+        <Icon className="size-5" />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className={cn("block text-sm font-semibold", selected ? "text-foreground" : "text-foreground/90")}>{title}</span>
+        <span className={cn("block text-xs text-muted-foreground", compact && "hidden sm:block")}>{desc}</span>
+      </span>
+      <span
+        aria-hidden
+        className={cn(
+          "grid size-5 shrink-0 place-items-center rounded-full border-2 transition-all",
+          compact && "absolute top-2 right-2",
+          selected ? cn("border-transparent text-white", t.check) : "border-muted-foreground/30",
+        )}
+      >
+        {selected && <CheckIcon className="size-3.5" strokeWidth={3} />}
+      </span>
+    </button>
+  );
+}
+
+function Section({ title, subtitle, children }: { title: string; subtitle?: string; children: ReactNode }) {
+  return (
+    <section className="overflow-hidden rounded-xl border bg-card shadow-xs">
+      <div className="border-b px-4 py-3">
+        <h2 className="text-sm font-semibold text-foreground">{title}</h2>
+        {subtitle && <p className="text-xs text-muted-foreground">{subtitle}</p>}
+      </div>
+      {children}
+    </section>
+  );
+}
 
 /** The delivery man's report for one stop: what reached the shop, why not, and the money he took. */
 export function DeliveryForm({
@@ -73,15 +151,21 @@ export function DeliveryForm({
   const settled = isInvoice && (balance ?? 0) <= 0;
   const paid = !anything || settled ? 0 : mode === "full" ? total : mode === "part" ? Math.min(Number(part) || 0, total) : 0;
 
+  /** Validation / server error: shown inline and as a toast. */
+  const fail = (msg: string) => {
+    setError(msg);
+    toast.error(msg);
+  };
+
   const submit = () =>
     start(async () => {
       setError(null);
       setTried(true);
-      if (over >= 0) return setError(`${lines[over].item}: you can't return more than was ordered`);
+      if (over >= 0) return fail(`${lines[over].item}: you can't return more than was ordered`);
       const noReason = lines.findIndex((_, i) => short[i] && !rows[i].reason);
-      if (noReason >= 0) return setError(`Say why ${lines[noReason].item} was not fully delivered`);
-      if (dmode === "returns" && !short.some(Boolean)) return setError("Enter what was returned, or choose “All delivered”");
-      if (mode === "part" && !(Number(part) > 0)) return setError("Enter the amount you received");
+      if (noReason >= 0) return fail(`Say why ${lines[noReason].item} was not fully delivered`);
+      if (dmode === "returns" && !short.some(Boolean)) return fail("Enter what was returned, or choose “All delivered”");
+      if (mode === "part" && !(Number(part) > 0)) return fail("Enter the amount you received");
       const res = await completeDeliveryAction(id, {
         lines: lines.map((l, i) => ({ lineId: l.id, qty: qtyOf(i), reason: short[i] ? rows[i].reason : null })),
         paid,
@@ -89,78 +173,64 @@ export function DeliveryForm({
         reference: reference || null,
         note: note || null,
       });
-      if (!res.ok) return setError(res.error);
-      router.push(flashHref("/delivery", anything ? `Delivery to ${customer} saved` : `${customer} marked as not delivered`));
+      if (!res.ok) return fail(res.error);
+      // The success toast ("Delivery completed") comes from the flash message on /delivery (no second toast here).
+      router.push(flashHref("/delivery", anything ? `Delivery completed · ${customer}` : `${customer} marked as not delivered`));
       router.refresh();
     });
 
   return (
-    <div className="space-y-4 pb-28">
-      <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
-        <div className="border-b border-slate-100 px-4 py-2.5">
-          <h2 className="text-sm font-semibold text-slate-900">Delivery</h2>
-          <p className="text-xs text-slate-500">{isInvoice ? `Invoice ${invoiceNo ?? ""}. ` : ""}Choose what happened.</p>
-        </div>
-        <div className="grid grid-cols-1 gap-2 border-b border-slate-100 p-3 sm:grid-cols-3" role="radiogroup" aria-label="Delivery result">
+    <div className="space-y-4 pb-32">
+      <Section title="Delivery" subtitle={`${isInvoice ? `Invoice ${invoiceNo ?? ""}. ` : ""}Choose what happened.`}>
+        <div className="grid grid-cols-1 gap-2.5 border-b p-3 sm:grid-cols-3" role="radiogroup" aria-label="Delivery result">
           {(
             [
-              ["all", "All delivered", "Everything reached the shop", "border-emerald-500 bg-emerald-50 ring-2 ring-emerald-500/30"],
-              ["returns", "Some returned", "Delivered, but some goods came back", "border-amber-500 bg-amber-50 ring-2 ring-amber-500/30"],
-              ["none", "Nothing delivered", "Whole order came back", "border-red-500 bg-red-50 ring-2 ring-red-500/30"],
+              ["all", "All delivered", "Everything reached the shop", CircleCheckIcon, "green"],
+              ["returns", "Some returned", "Delivered, but some goods came back", Undo2Icon, "amber"],
+              ["none", "Nothing delivered", "Whole order came back", CircleXIcon, "red"],
             ] as const
-          ).map(([v, title, desc, on]) => (
-            <button
-              key={v}
-              type="button"
-              role="radio"
-              aria-checked={dmode === v}
-              onClick={() => pickMode(v)}
-              className={`relative rounded-lg border p-3 text-left ${dmode === v ? on : "border-slate-200 hover:border-slate-400"}`}
-            >
-              <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-                <span className={`grid h-4 w-4 place-items-center rounded-full border ${dmode === v ? "border-slate-800 bg-slate-800" : "border-slate-300"}`}>
-                  {dmode === v && <span className="h-1.5 w-1.5 rounded-full bg-white" />}
-                </span>
-                {title}
-              </div>
-              <div className="mt-0.5 pl-6 text-xs text-slate-500">{desc}</div>
-            </button>
+          ).map(([v, title, desc, icon, tone]) => (
+            <Choice key={v} selected={dmode === v} onPick={() => pickMode(v)} icon={icon} title={title} desc={desc} tone={tone} />
           ))}
         </div>
-        <ul className="divide-y divide-slate-100">
+        <ul className="divide-y">
           {lines.map((l, i) => (
             <li key={l.id} className="px-4 py-3">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="font-medium text-slate-900">{l.item}</div>
-                  <div className="text-xs text-slate-500">
-                    Ordered <b className="text-slate-700">{fmtQty(l.planned, l.ppc)}</b> · {fmtMoney(l.rate)}/pc
+                  <div className="font-medium text-foreground">{l.item}</div>
+                  <div className="text-xs text-muted-foreground">
+                    Ordered <b className="text-foreground/80">{fmtQty(l.planned, l.ppc)}</b> · {fmtMoney(l.rate)}/pc
                   </div>
                 </div>
-                <div className="shrink-0 text-right text-sm font-medium tabular-nums">{fmtMoney(qtyOf(i) * l.rate)}</div>
+                <div className={cn("shrink-0 text-right text-sm font-semibold tabular-nums", qtyOf(i) < l.planned && "text-amber-700")}>{fmtMoney(qtyOf(i) * l.rate)}</div>
               </div>
               {dmode === "returns" && (
-                <div className="mt-2 flex items-end gap-2">
+                <div className="mt-2 flex flex-wrap items-end gap-2">
                   {l.ppc > 1 && (
-                    <label className="w-24">
+                    <label className="w-28">
                       <span className="label">Cartons returned</span>
-                      <input className="input text-right tabular-nums" inputMode="numeric" value={rets[i].ctn} placeholder="0" onChange={(e) => patchRet(i, { ctn: e.target.value.replace(/\D/g, "") })} />
+                      <input className="input h-11 text-right text-base tabular-nums" inputMode="numeric" value={rets[i].ctn} placeholder="0" onChange={(e) => patchRet(i, { ctn: e.target.value.replace(/\D/g, "") })} />
                     </label>
                   )}
-                  <label className="w-24">
+                  <label className="w-28">
                     <span className="label">{l.ppc > 1 ? "Loose pcs returned" : "Pieces returned"}</span>
-                    <input className="input text-right tabular-nums" inputMode="numeric" value={rets[i].pcs} placeholder="0" onChange={(e) => patchRet(i, { pcs: e.target.value.replace(/\D/g, "") })} />
+                    <input className="input h-11 text-right text-base tabular-nums" inputMode="numeric" value={rets[i].pcs} placeholder="0" onChange={(e) => patchRet(i, { pcs: e.target.value.replace(/\D/g, "") })} />
                   </label>
-                  <div className="pb-2 text-xs text-slate-500">= {fmtQty(Math.min(rawRet(i), l.planned), l.ppc)} returned</div>
+                  <div className="pb-3 text-xs text-muted-foreground">= {fmtQty(Math.min(rawRet(i), l.planned), l.ppc)} returned</div>
                 </div>
               )}
-              {over === i && <p className="mt-1 text-xs font-medium text-red-600">More than was ordered</p>}
+              {over === i && (
+                <p className="mt-1 flex items-center gap-1 text-xs font-medium text-red-600">
+                  <CircleAlertIcon className="size-3.5" /> More than was ordered
+                </p>
+              )}
               {short[i] && over !== i && (
                 <label className="mt-2 block">
                   <span className="label">
                     {fmtQty(l.planned - qtyOf(i), l.ppc)} returned. Why? *
                   </span>
-                  <select className={`input ${tried && !rows[i].reason ? "border-red-400 bg-red-50" : ""}`} value={rows[i].reason} onChange={(e) => patch(i, { reason: e.target.value })}>
+                  <select className={cn("input h-11", tried && !rows[i].reason && "border-red-400 bg-red-50")} value={rows[i].reason} onChange={(e) => patch(i, { reason: e.target.value })}>
                     <option value="">Choose a reason…</option>
                     {Object.entries(SHORT_REASONS).map(([k, label]) => (
                       <option key={k} value={k}>
@@ -173,33 +243,22 @@ export function DeliveryForm({
             </li>
           ))}
         </ul>
-      </section>
+      </Section>
 
       {anything && settled && (
-        <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
-          <b>Payment status: Paid.</b> This invoice is already fully paid, so there is nothing to collect.
+        <p className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+          <CircleCheckIcon className="mt-0.5 size-4 shrink-0" />
+          <span>
+            <b>Payment status: Paid.</b> This invoice is already fully paid, so there is nothing to collect.
+          </span>
         </p>
       )}
       {anything && !settled && (
-        <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
-          <div className="border-b border-slate-100 px-4 py-2.5">
-            <h2 className="text-sm font-semibold text-slate-900">Payment status</h2>
-            <p className="text-xs text-slate-500">{isInvoice ? "How much did the shop pay you? It is recorded against this invoice." : "How much did the shop pay you for this delivery?"}</p>
-          </div>
-          <div className="space-y-3 p-4">
+        <Section title="Payment status" subtitle={isInvoice ? "How much did the shop pay you? It is recorded against this invoice." : "How much did the shop pay you for this delivery?"}>
+          <div className="space-y-3 p-3 sm:p-4">
             <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Payment">
               {PAY.map(([v, title, desc]) => (
-                <button
-                  key={v}
-                  type="button"
-                  role="radio"
-                  aria-checked={mode === v}
-                  onClick={() => setMode(v)}
-                  className={`rounded-lg border p-2.5 text-left sm:p-3 ${mode === v ? "border-sky-500 bg-sky-50 ring-2 ring-sky-500/30" : "border-slate-200 hover:border-sky-300"}`}
-                >
-                  <div className="text-sm font-semibold text-slate-900">{title}</div>
-                  <div className="hidden text-xs text-slate-500 sm:block">{desc}</div>
-                </button>
+                <Choice key={v} compact selected={mode === v} onPick={() => setMode(v)} icon={PAY_ICON[v]} title={title} desc={desc} tone="blue" />
               ))}
             </div>
             {mode !== "credit" && (
@@ -207,14 +266,14 @@ export function DeliveryForm({
                 <label>
                   <span className="label">Amount received</span>
                   {mode === "full" ? (
-                    <div className="input bg-slate-50 font-semibold tabular-nums">{fmtMoney(total)}</div>
+                    <div className="input h-11 bg-muted text-base font-semibold tabular-nums">{fmtMoney(total)}</div>
                   ) : (
-                    <input className="input font-semibold tabular-nums" inputMode="decimal" placeholder="0" value={part} onChange={(e) => setPart(e.target.value.replace(/[^0-9.]/g, ""))} />
+                    <input className="input h-11 text-base font-semibold tabular-nums" inputMode="decimal" placeholder="0" value={part} onChange={(e) => setPart(e.target.value.replace(/[^0-9.]/g, ""))} />
                   )}
                 </label>
                 <label>
                   <span className="label">Method</span>
-                  <select className="input" value={method} onChange={(e) => setMethod(e.target.value)}>
+                  <select className="input h-11" value={method} onChange={(e) => setMethod(e.target.value)}>
                     <option value="cash">Cash</option>
                     <option value="bank">Bank transfer</option>
                     <option value="cheque">Cheque</option>
@@ -222,29 +281,34 @@ export function DeliveryForm({
                 </label>
                 <label>
                   <span className="label">Reference (cheque / txn no.)</span>
-                  <input className="input" placeholder="Optional" value={reference} onChange={(e) => setReference(e.target.value)} />
+                  <input className="input h-11" placeholder="Optional" value={reference} onChange={(e) => setReference(e.target.value)} />
                 </label>
               </div>
             )}
             {mode === "part" && Number(part) > total && total > 0 && <p className="text-xs font-medium text-red-600">That is more than the bill ({fmtMoney(total)}). Choose “Paid in full” instead.</p>}
-            <div className="flex flex-wrap gap-x-6 gap-y-1 rounded-md bg-slate-50 px-3 py-2 text-sm">
-              <span className="text-slate-500">
-                {isInvoice ? "Shop owes" : "Bill"} <b className="tabular-nums text-slate-800">{fmtMoney(total)}</b>
-              </span>
-              <span className="text-slate-500">
-                Received <b className="tabular-nums text-emerald-700">{fmtMoney(paid)}</b>
-              </span>
-              <span className="text-slate-500">
-                Shop still owes <b className="tabular-nums text-amber-700">{fmtMoney(Math.max(0, total - paid))}</b>
-              </span>
-            </div>
+            <dl className="grid grid-cols-3 gap-2 rounded-lg bg-muted px-3 py-2.5 text-xs">
+              <div>
+                <dt className="text-muted-foreground">{isInvoice ? "Shop owes" : "Bill"}</dt>
+                <dd className="text-sm font-semibold tabular-nums text-foreground">{fmtMoney(total)}</dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">Received</dt>
+                <dd className="text-sm font-semibold tabular-nums text-emerald-700">{fmtMoney(paid)}</dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">Shop still owes</dt>
+                <dd className="text-sm font-semibold tabular-nums text-amber-700">{fmtMoney(Math.max(0, total - paid))}</dd>
+              </div>
+            </dl>
           </div>
-        </section>
+        </Section>
       )}
 
       {isInvoice && anything && planned - delivered > 0 && (
-        <section className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-          <div className="font-semibold">Returned goods: {fmtMoney(planned - delivered)}</div>
+        <section className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <div className="flex items-center gap-2 font-semibold">
+            <PackageXIcon className="size-4" /> Returned goods: {fmtMoney(planned - delivered)}
+          </div>
           <ul className="mt-1 list-disc pl-5">
             {lines.map((l, i) =>
               short[i] ? (
@@ -259,29 +323,39 @@ export function DeliveryForm({
         </section>
       )}
       {isInvoice && !anything && (
-        <p className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-2.5 text-sm text-slate-600">Nothing is changed on the invoice. The office will be told and can send it out again.</p>
+        <p className="flex items-start gap-2 rounded-xl border bg-muted px-4 py-3 text-sm text-muted-foreground">
+          <InfoIcon className="mt-0.5 size-4 shrink-0" />
+          Nothing is changed on the invoice. The office will be told and can send it out again.
+        </p>
       )}
 
       <label className="block">
         <span className="label">Note for the office (optional)</span>
-        <input className="input" placeholder={anything ? "Anything the admin should know" : "Why was nothing delivered? *"} value={note} onChange={(e) => setNote(e.target.value)} />
+        <input className="input h-11" placeholder={anything ? "Anything the admin should know" : "Why was nothing delivered? *"} value={note} onChange={(e) => setNote(e.target.value)} />
       </label>
 
-      {error && <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
+      {error && (
+        <div role="alert" className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          <CircleAlertIcon className="mt-0.5 size-4 shrink-0" />
+          {error}
+        </div>
+      )}
 
-      <div className="no-print fixed inset-x-0 bottom-0 z-20 border-t border-slate-200 bg-white/95 px-4 py-3 backdrop-blur">
+      <div className="no-print fixed inset-x-0 bottom-0 z-20 border-t bg-background/95 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-4px_12px_-6px_rgb(0_0_0/0.12)] backdrop-blur">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
-          <div className="text-sm text-slate-500">
+          <div className="min-w-0 text-sm text-muted-foreground">
             {anything ? (
               <>
-                {isInvoice ? "Shop owes" : "Bill"} <b className="text-lg font-semibold tabular-nums text-slate-900">{fmtMoney(total)}</b>
+                <div className="text-xs">{isInvoice ? "Shop owes" : "Bill"}</div>
+                <b className="text-lg leading-tight font-semibold tabular-nums text-foreground">{fmtMoney(total)}</b>
                 {delivered < planned && <span className="ml-2 text-xs text-amber-700">{fmtMoney(planned - delivered)} short</span>}
               </>
             ) : (
               <span className="font-medium text-red-700">Nothing delivered</span>
             )}
           </div>
-          <button type="button" className="btn-primary px-5 py-2.5 text-base" disabled={pending} onClick={submit}>
+          <button type="button" className={cn("h-12 shrink-0 px-5 text-base", anything ? "btn-primary" : "btn-danger")} disabled={pending} onClick={submit}>
+            {pending ? <Loader2Icon className="animate-spin" /> : anything ? <PackageCheckIcon /> : <PackageXIcon />}
             {pending ? "Saving…" : anything ? "Confirm delivery" : "Mark not delivered"}
           </button>
         </div>

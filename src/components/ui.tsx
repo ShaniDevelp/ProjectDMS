@@ -1,35 +1,52 @@
+import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { fmtMoney } from "@/lib/docs-meta";
+import { cn } from "@/lib/utils";
 
 const TONES = {
-  gray: "bg-slate-100 text-slate-700",
-  blue: "bg-sky-100 text-sky-800",
-  amber: "bg-amber-100 text-amber-800",
-  green: "bg-emerald-100 text-emerald-800",
-  red: "bg-red-100 text-red-700",
+  gray: "bg-slate-100 text-slate-700 ring-slate-500/15",
+  blue: "bg-sky-50 text-sky-700 ring-sky-600/20",
+  amber: "bg-amber-50 text-amber-800 ring-amber-600/25",
+  green: "bg-emerald-50 text-emerald-700 ring-emerald-600/20",
+  red: "bg-red-50 text-red-700 ring-red-600/20",
 } as const;
 
+const DOTS = {
+  gray: "bg-slate-400",
+  blue: "bg-sky-500",
+  amber: "bg-amber-500",
+  green: "bg-emerald-500",
+  red: "bg-red-500",
+} as const;
+
+/** Status pill (shadcn Badge look with a coloured dot). */
 export function Badge({ label, tone }: { label: string; tone: keyof typeof TONES }) {
-  return <span className={`inline-block rounded-full px-2 py-0.5 text-xs font-medium ${TONES[tone]}`}>{label}</span>;
+  return (
+    <span className={cn("inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap ring-1 ring-inset", TONES[tone])}>
+      <span className={cn("size-1.5 rounded-full", DOTS[tone])} aria-hidden />
+      {label}
+    </span>
+  );
 }
 
 export function PageHeader({ title, subtitle, actions }: { title: ReactNode; subtitle?: ReactNode; actions?: ReactNode }) {
   return (
-    <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
-        {subtitle && <p className="mt-0.5 text-sm text-slate-500">{subtitle}</p>}
+    <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
+      <div className="min-w-0">
+        <h1 className="text-2xl font-semibold tracking-tight text-foreground">{title}</h1>
+        {subtitle && <p className="mt-1 text-sm text-muted-foreground">{subtitle}</p>}
       </div>
       {actions && <div className="no-print flex flex-wrap gap-2">{actions}</div>}
     </div>
   );
 }
 
+/** shadcn-style card. `title` renders a header row. */
 export function Card({ children, title, className = "" }: { children: ReactNode; title?: ReactNode; className?: string }) {
   return (
-    <section className={`overflow-hidden rounded-lg border border-slate-200 bg-white ${className}`}>
-      {title && <div className="border-b border-slate-100 px-4 py-2.5 text-sm font-semibold">{title}</div>}
+    <section className={cn("overflow-hidden rounded-xl border bg-card text-card-foreground shadow-xs", className)}>
+      {title && <div className="border-b px-4 py-3 text-sm font-semibold">{title}</div>}
       {children}
     </section>
   );
@@ -37,14 +54,14 @@ export function Card({ children, title, className = "" }: { children: ReactNode;
 
 export function Stat({ label, value, hint, href }: { label: string; value: ReactNode; hint?: ReactNode; href?: string }) {
   const body = (
-    <div className="rounded-lg border border-slate-200 bg-white px-4 py-3">
-      <div className="text-xs font-medium text-slate-500">{label}</div>
-      <div className="mt-1 text-xl font-semibold tabular-nums">{value}</div>
-      {hint && <div className="mt-0.5 text-xs text-slate-500">{hint}</div>}
+    <div className={cn("h-full rounded-xl border bg-card px-4 py-3.5 shadow-xs", href && "transition hover:-translate-y-0.5 hover:border-sky-300 hover:shadow-md")}>
+      <div className="text-xs font-medium text-muted-foreground">{label}</div>
+      <div className="mt-1 text-xl font-semibold tracking-tight tabular-nums">{value}</div>
+      {hint && <div className="mt-0.5 text-xs text-muted-foreground">{hint}</div>}
     </div>
   );
   return href ? (
-    <Link href={href} className="block hover:opacity-90">
+    <Link href={href} className="block rounded-xl outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">
       {body}
     </Link>
   ) : (
@@ -55,14 +72,14 @@ export function Stat({ label, value, hint, href }: { label: string; value: React
 export const Money = ({ v }: { v: number | string | null | undefined }) => <>{fmtMoney(v)}</>;
 
 export function Empty({ children }: { children: ReactNode }) {
-  return <div className="px-4 py-10 text-center text-sm text-slate-500">{children}</div>;
+  return <div className="px-4 py-12 text-center text-sm text-muted-foreground">{children}</div>;
 }
 
 export function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div>
-      <div className="text-xs text-slate-500">{label}</div>
-      <div className="text-sm font-medium">{children ?? "—"}</div>
+      <div className="text-xs text-muted-foreground">{label}</div>
+      <div className="mt-0.5 text-sm font-medium">{children ?? "—"}</div>
     </div>
   );
 }
@@ -91,15 +108,19 @@ export function Summary({
 }) {
   const body = (
     <div
-      className={`h-full rounded-lg border bg-white px-4 py-3 ${active ? "border-sky-500 ring-1 ring-sky-500" : "border-slate-200"} ${href ? "transition hover:border-sky-300 hover:shadow-sm" : ""}`}
+      className={cn(
+        "h-full rounded-xl border bg-card px-4 py-3 shadow-xs",
+        active && "border-sky-500 ring-2 ring-sky-500/20",
+        href && "transition hover:border-sky-300 hover:shadow-md",
+      )}
     >
-      <div className="text-xs font-medium uppercase tracking-wide text-slate-500">{label}</div>
-      <div className={`mt-1 text-lg font-semibold tabular-nums ${tone ? SUMMARY_TONE[tone] : "text-slate-900"}`}>{value}</div>
-      {hint && <div className="text-xs text-slate-500">{hint}</div>}
+      <div className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">{label}</div>
+      <div className={cn("mt-1 text-lg font-semibold tracking-tight tabular-nums", tone ? SUMMARY_TONE[tone] : "text-foreground")}>{value}</div>
+      {hint && <div className="text-xs text-muted-foreground">{hint}</div>}
     </div>
   );
   return href ? (
-    <Link href={href} scroll={false} className="block">
+    <Link href={href} scroll={false} className="block rounded-xl outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">
       {body}
     </Link>
   ) : (
@@ -107,17 +128,19 @@ export function Summary({
   );
 }
 
+/** Segmented tab link (shadcn Tabs look). */
 export function TabLink({ href, active, label, count }: { href: string; active: boolean; label: ReactNode; count: number }) {
   return (
     <Link
       href={href}
       scroll={false}
-      className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium ${
-        active ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-      }`}
+      className={cn(
+        "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium",
+        active ? "bg-foreground text-background shadow-sm" : "bg-muted text-muted-foreground hover:bg-accent hover:text-foreground",
+      )}
     >
       {label}
-      <span className={`rounded-full px-1.5 tabular-nums ${active ? "bg-white/20" : "bg-white text-slate-500"}`}>{count}</span>
+      <span className={cn("rounded-full px-1.5 tabular-nums", active ? "bg-white/20" : "bg-background text-muted-foreground")}>{count}</span>
     </Link>
   );
 }
@@ -133,20 +156,23 @@ export function Chips({
   right?: ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-100 px-3 py-2 text-xs">
-      <span className="mr-1 text-slate-500">{label}</span>
+    <div className="flex flex-wrap items-center gap-1.5 border-b px-3 py-2.5 text-xs">
+      <span className="mr-1 text-muted-foreground">{label}</span>
       {items.map((x) => (
         <Link
           key={x.key}
           href={x.href}
           scroll={false}
-          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-medium ${x.active ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"}`}
+          className={cn(
+            "inline-flex items-center gap-1 rounded-full border px-2.5 py-1 font-medium",
+            x.active ? "border-foreground bg-foreground text-background shadow-sm" : "border-transparent bg-muted text-muted-foreground hover:border-border hover:bg-background hover:text-foreground",
+          )}
         >
           {x.label}
-          {x.count !== undefined && <span className={`tabular-nums ${x.active ? "text-white/70" : "text-slate-400"}`}>{x.count}</span>}
+          {x.count !== undefined && <span className={cn("tabular-nums", x.active ? "text-background/70" : "text-muted-foreground/70")}>{x.count}</span>}
         </Link>
       ))}
-      {right && <span className="ml-auto text-slate-500">{right}</span>}
+      {right && <span className="ml-auto text-muted-foreground">{right}</span>}
     </div>
   );
 }
@@ -169,25 +195,25 @@ export function paginate<T>(list: T[], pageParam: unknown, size = PAGE_SIZE) {
 export function Pager({ page, pages, href, total, size }: { page: number; pages: number; href: (page: number) => string; total?: number; size?: number }) {
   if (pages <= 1) return null;
   return (
-    <div className="no-print flex items-center justify-between gap-2 border-t border-slate-100 px-3 py-2 text-sm">
+    <div className="no-print flex items-center justify-between gap-2 border-t px-3 py-2.5 text-sm">
       {page > 1 ? (
-        <Link className="btn" href={href(page - 1)}>
-          ← Previous
+        <Link className="btn h-8" href={href(page - 1)}>
+          <ChevronLeftIcon /> Previous
         </Link>
       ) : (
         <span />
       )}
-      <span className="text-center text-slate-500">
+      <span className="text-center text-muted-foreground">
         Page {page} of {pages}
         {total !== undefined && size ? (
-          <span className="block text-xs text-slate-400">
+          <span className="block text-xs text-muted-foreground/80">
             Showing {(page - 1) * size + 1}–{Math.min(page * size, total)} of {total}
           </span>
         ) : null}
       </span>
       {page < pages ? (
-        <Link className="btn" href={href(page + 1)}>
-          Next →
+        <Link className="btn h-8" href={href(page + 1)}>
+          Next <ChevronRightIcon />
         </Link>
       ) : (
         <span />
@@ -211,7 +237,7 @@ export const customerLedgerHref = (id: number | string) => `/customers/${id}/led
 export function CustomerLink({ id, name, className = "" }: { id: number | string | null | undefined; name: ReactNode; className?: string }) {
   if (id === null || id === undefined || id === "") return <>{name}</>;
   return (
-    <Link href={customerLedgerHref(id)} title="Open credit ledger" className={`text-sky-700 hover:underline ${className}`}>
+    <Link href={customerLedgerHref(id)} title="Open credit ledger" className={cn("font-medium text-sky-700 underline-offset-4 hover:underline", className)}>
       {name}
     </Link>
   );

@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { connection } from "next/server";
-import { Badge, Card, Chips, customerLedgerHref, Empty, PageHeader, Pager, Summary, withParams } from "@/components/ui";
+import { BanknoteIcon, BookOpenIcon, CircleCheckIcon, ClockIcon, PlusIcon, SearchXIcon, StoreIcon } from "lucide-react";
+import { FilterField, KpiGrid, ReportEmpty, ReportFilters, ReportLink, ReportSection, ReportTable } from "@/components/ReportKit";
+import { Badge, Chips, customerLedgerHref, PageHeader, Pager, Summary, withParams } from "@/components/ui";
 import { fmtMoney } from "@/lib/docs-meta";
 import { arAging, formOptions } from "@/server/queries";
 
@@ -83,13 +85,51 @@ export default async function AgingPage({ searchParams }: PageProps<"/reports/ag
         subtitle="Who owes you, how much, and how late. Click a box to see only those shops."
         actions={
           <Link className="btn-primary" href="/docs/receipt/new">
-            + Receive payment
+            <PlusIcon /> Receive payment
           </Link>
         }
       />
 
+      {/* ───── Search + filters ───── */}
+      <ReportFilters action={BASE} hidden={{ bucket, show }} resetHref={BASE} canReset={anyFilter}>
+        <FilterField label="Search" size="lg">
+          <input type="search" name="q" defaultValue={q} placeholder="Shop, phone, area or salesperson…" className="input" />
+        </FilterField>
+        <FilterField label="Area">
+          <select name="area" defaultValue={area} className="input">
+            <option value="">All areas</option>
+            {opts.territories.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+            <option value="none">— No area —</option>
+          </select>
+        </FilterField>
+        <FilterField label="Salesperson">
+          <select name="rep" defaultValue={rep} className="input">
+            <option value="">All salespersons</option>
+            {opts.salespersons.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+            <option value="none">— Not assigned —</option>
+          </select>
+        </FilterField>
+        <FilterField label="Sort by">
+          <select name="sort" defaultValue={sort} className="input">
+            {Object.entries(SORTS).map(([k, x]) => (
+              <option key={k} value={k}>
+                {x.label}
+              </option>
+            ))}
+          </select>
+        </FilterField>
+      </ReportFilters>
+
       {/* ───── Totals + ageing boxes (click = filter) ───── */}
-      <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      <KpiGrid cols={3}>
         <Summary
           label="Total owed to you"
           value={fmtMoney(totalOwed)}
@@ -113,12 +153,11 @@ export default async function AgingPage({ searchParams }: PageProps<"/reports/ag
           href={href({ show: show === "over" ? null : "over", bucket: null })}
           active={show === "over"}
         />
-      </div>
+      </KpiGrid>
 
-      <Card className="mb-4">
-        <div className="px-4 pt-3 text-xs font-medium uppercase tracking-wide text-slate-500">How late is the money?</div>
+      <ReportSection title="How late is the money?" icon={ClockIcon}>
         {/* Stacked bar of the whole book */}
-        <div className="mx-4 mt-2 flex h-3 overflow-hidden rounded-full bg-slate-100">
+        <div className="mx-4 mt-3 flex h-3 overflow-hidden rounded-full bg-muted">
           {BUCKETS.map((b) => {
             const v = Math.max(0, sum(matched, b.k));
             const pct = totalOwed > 0 ? (v / totalOwed) * 100 : 0;
@@ -135,203 +174,151 @@ export default async function AgingPage({ searchParams }: PageProps<"/reports/ag
                 key={b.k}
                 href={href({ bucket: on ? null : b.k, show: null })}
                 scroll={false}
-                className={`rounded-lg border px-3 py-2 transition hover:border-sky-300 ${on ? "border-sky-500 ring-1 ring-sky-500" : "border-slate-200"}`}
+                className={`rounded-lg border bg-card px-3 py-2 transition hover:border-sky-300 hover:shadow-sm ${on ? "border-sky-500 ring-2 ring-sky-500/20" : ""}`}
               >
-                <div className="flex items-center gap-1.5 text-xs text-slate-500">
-                  <span className={`h-2 w-2 rounded-full ${b.bar}`} />
+                <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <span className={`size-2 rounded-full ${b.bar}`} />
                   {b.label}
                 </div>
-                <div className={`mt-0.5 font-semibold tabular-nums ${v > 0 ? b.text || "text-slate-900" : "text-slate-400"}`}>{fmtMoney(v)}</div>
-                <div className="text-xs text-slate-400">
+                <div className={`mt-0.5 font-semibold tabular-nums ${v > 0 ? b.text || "text-foreground" : "text-muted-foreground"}`}>{fmtMoney(v)}</div>
+                <div className="text-xs text-muted-foreground">
                   {shops} shop{shops === 1 ? "" : "s"}
                 </div>
               </Link>
             );
           })}
         </div>
-      </Card>
+      </ReportSection>
 
-      <Card>
-        {/* ───── Search + filters ───── */}
-        <form method="get" action={BASE} className="grid gap-3 border-b border-slate-200 p-3 text-sm sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-[minmax(220px,2fr)_repeat(3,minmax(140px,1fr))_auto]">
-          {bucket && <input type="hidden" name="bucket" value={bucket} />}
-          {show && <input type="hidden" name="show" value={show} />}
-          <label className="grid gap-1">
-            <span className="text-xs text-slate-500">Search</span>
-            <input type="search" name="q" defaultValue={q} placeholder="Shop, phone, area or salesperson…" className="input py-1.5" />
-          </label>
-          <label className="grid gap-1">
-            <span className="text-xs text-slate-500">Area</span>
-            <select name="area" defaultValue={area} className="input py-1.5">
-              <option value="">All areas</option>
-              {opts.territories.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}
-                </option>
-              ))}
-              <option value="none">— No area —</option>
-            </select>
-          </label>
-          <label className="grid gap-1">
-            <span className="text-xs text-slate-500">Salesperson</span>
-            <select name="rep" defaultValue={rep} className="input py-1.5">
-              <option value="">All salespersons</option>
-              {opts.salespersons.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-              <option value="none">— Not assigned —</option>
-            </select>
-          </label>
-          <label className="grid gap-1">
-            <span className="text-xs text-slate-500">Sort by</span>
-            <select name="sort" defaultValue={sort} className="input py-1.5">
-              {Object.entries(SORTS).map(([k, x]) => (
-                <option key={k} value={k}>
-                  {x.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <div className="flex items-end gap-2">
-            <button className="btn" type="submit">
-              Apply
-            </button>
-            {anyFilter && (
-              <Link className="pb-2 text-sky-700 hover:underline" href={BASE}>
-                Clear
-              </Link>
-            )}
+      <ReportSection
+        title="Shops"
+        icon={StoreIcon}
+        description={
+          <>
+            {bucket && <span className="mr-2 rounded bg-sky-50 px-1.5 py-0.5 text-sky-800">Only: {BUCKETS.find((b) => b.k === bucket)?.label}</span>}
+            {rows.length ? `Showing ${(pg - 1) * PAGE_SIZE + 1}–${Math.min(pg * PAGE_SIZE, rows.length)} of ${rows.length}` : "Nothing to show"}
+          </>
+        }
+        toolbar={
+          <div className="no-print">
+            <Chips
+              items={[
+                { key: "all", label: "All", href: href({ show: null, bucket: null }), active: !show && !bucket, count: matched.length },
+                ...Object.entries(SHOWS).map(([k, x]) => ({
+                  key: k,
+                  label: x.label,
+                  href: href({ show: show === k ? null : k, bucket: null }),
+                  active: show === k,
+                  count: matched.filter(x.match).length,
+                })),
+              ]}
+            />
           </div>
-        </form>
-
-        <Chips
-          items={[
-            { key: "all", label: "All", href: href({ show: null, bucket: null }), active: !show && !bucket, count: matched.length },
-            ...Object.entries(SHOWS).map(([k, x]) => ({
-              key: k,
-              label: x.label,
-              href: href({ show: show === k ? null : k, bucket: null }),
-              active: show === k,
-              count: matched.filter(x.match).length,
-            })),
-          ]}
-          right={
-            <>
-              {bucket && <span className="mr-2 rounded bg-sky-50 px-1.5 py-0.5 text-sky-800">Only: {BUCKETS.find((b) => b.k === bucket)?.label}</span>}
-              {rows.length ? `Showing ${(pg - 1) * PAGE_SIZE + 1}–${Math.min(pg * PAGE_SIZE, rows.length)} of ${rows.length}` : "Nothing to show"}
-            </>
-          }
-        />
-
+        }
+      >
         {all.length === 0 ? (
-          <Empty>No one owes anything. 👍</Empty>
+          <ReportEmpty icon={CircleCheckIcon} title="No one owes anything." />
         ) : shown.length === 0 ? (
-          <Empty>
-            No shop matches these filters.{" "}
-            <Link className="text-sky-700 hover:underline" href={BASE}>
-              Clear filters
-            </Link>
-          </Empty>
+          <ReportEmpty icon={SearchXIcon} title="No shop matches these filters.">
+            <ReportLink href={BASE}>Clear filters</ReportLink>
+          </ReportEmpty>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="tbl">
-              <thead>
-                <tr>
-                  <th>Shop</th>
-                  {BUCKETS.map((b) => (
-                    <th key={b.k} className={`num ${bucket === b.k ? "bg-sky-50" : ""}`}>
-                      {b.short}
-                    </th>
-                  ))}
-                  <th className="num">Total owed</th>
-                  <th className="num">Credit limit</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                {shown.map((r) => {
-                  const total = n(r.total);
-                  const lim = limitOf(r);
-                  return (
-                    <tr key={s(r.id)} className="hover:bg-slate-50">
-                      <td className="min-w-48">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <Link className="font-medium text-sky-700 hover:underline" href={customerLedgerHref(s(r.id))}>
-                            {s(r.name)}
-                          </Link>
-                          {Boolean(r.blocked) && <Badge label="Blocked" tone="red" />}
-                        </div>
-                        <div className="text-xs text-slate-500">
-                          {[r.territory, r.salesperson, r.phone].filter(Boolean).map(s).join(" · ") || "—"}
-                        </div>
-                      </td>
-                      {BUCKETS.map((b) => (
-                        <td key={b.k} className={`num whitespace-nowrap ${n(r[b.k]) > 0 ? b.text : "text-slate-300"} ${bucket === b.k ? "bg-sky-50/60" : ""}`}>
-                          {n(r[b.k]) ? fmtMoney(n(r[b.k])) : "—"}
-                        </td>
-                      ))}
-                      <td className="num whitespace-nowrap">
-                        <div className={`font-semibold ${total < 0 ? "text-emerald-700" : ""}`}>{fmtMoney(total)}</div>
-                        {total < 0 ? (
-                          <div className="text-xs text-emerald-700">advance</div>
-                        ) : n(r.days_late) > 0 ? (
-                          <div className="text-xs font-medium text-red-600">oldest {n(r.days_late)} days late</div>
-                        ) : null}
-                        {total > 0 && (
-                          <div className="ml-auto mt-1 flex h-1.5 w-28 overflow-hidden rounded-full bg-slate-100">
-                            {BUCKETS.map((b) =>
-                              n(r[b.k]) > 0 ? <div key={b.k} className={b.bar} style={{ width: `${(n(r[b.k]) / total) * 100}%` }} /> : null,
-                            )}
-                          </div>
-                        )}
-                      </td>
-                      <td className="num whitespace-nowrap text-xs">
-                        {lim === null ? (
-                          <span className="text-slate-400">No limit</span>
-                        ) : lim === 0 ? (
-                          <Badge label="Cash only" tone="amber" />
-                        ) : (
-                          <>
-                            <div className={isOver(r) ? "font-medium text-red-700" : "text-slate-600"}>{fmtMoney(lim)}</div>
-                            {isOver(r) && <div className="text-red-600">over by {fmtMoney(total - lim)}</div>}
-                          </>
-                        )}
-                      </td>
-                      <td className="whitespace-nowrap text-right">
-                        <span className="inline-flex items-center gap-1">
-                          {total > 0 && (
-                            <Link className="rounded-md px-2 py-1 text-xs font-medium text-sky-700 hover:bg-sky-50" href={`/docs/receipt/new?customer=${s(r.id)}`}>
-                              Receive
-                            </Link>
-                          )}
-                          <Link className="rounded-md px-2 py-1 text-xs font-medium text-sky-700 hover:bg-sky-50" href={customerLedgerHref(s(r.id))}>
-                            Ledger
-                          </Link>
-                        </span>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-              <tfoot>
-                <tr className="font-semibold">
-                  <td>Total ({rows.length} shops)</td>
-                  {BUCKETS.map((b) => (
-                    <td key={b.k} className="num whitespace-nowrap">
-                      {fmtMoney(sum(rows, b.k))}
+          <ReportTable>
+            <thead>
+              <tr>
+                <th>Shop</th>
+                {BUCKETS.map((b) => (
+                  <th key={b.k} className={`num ${bucket === b.k ? "bg-sky-50!" : ""}`}>
+                    {b.short}
+                  </th>
+                ))}
+                <th className="num">Total owed</th>
+                <th className="num">Credit limit</th>
+                <th className="no-print"></th>
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map((r) => {
+                const total = n(r.total);
+                const lim = limitOf(r);
+                return (
+                  <tr key={s(r.id)}>
+                    <td className="min-w-48">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Link className="font-medium text-sky-700 underline-offset-4 hover:underline" href={customerLedgerHref(s(r.id))}>
+                          {s(r.name)}
+                        </Link>
+                        {Boolean(r.blocked) && <Badge label="Blocked" tone="red" />}
+                      </div>
+                      <div className="text-xs text-muted-foreground">
+                        {[r.territory, r.salesperson, r.phone].filter(Boolean).map(s).join(" · ") || "—"}
+                      </div>
                     </td>
-                  ))}
-                  <td className="num whitespace-nowrap">{fmtMoney(sum(rows, "total"))}</td>
-                  <td colSpan={2} />
-                </tr>
-              </tfoot>
-            </table>
-          </div>
+                    {BUCKETS.map((b) => (
+                      <td key={b.k} className={`num whitespace-nowrap ${n(r[b.k]) > 0 ? b.text : "text-muted-foreground/50"} ${bucket === b.k ? "bg-sky-50/60" : ""}`}>
+                        {n(r[b.k]) ? fmtMoney(n(r[b.k])) : "—"}
+                      </td>
+                    ))}
+                    <td className="num whitespace-nowrap">
+                      <div className={`font-semibold ${total < 0 ? "text-emerald-700" : ""}`}>{fmtMoney(total)}</div>
+                      {total < 0 ? (
+                        <div className="text-xs text-emerald-700">advance</div>
+                      ) : n(r.days_late) > 0 ? (
+                        <div className="text-xs font-medium text-red-600">oldest {n(r.days_late)} days late</div>
+                      ) : null}
+                      {total > 0 && (
+                        <div className="ml-auto mt-1 flex h-1.5 w-28 overflow-hidden rounded-full bg-muted">
+                          {BUCKETS.map((b) =>
+                            n(r[b.k]) > 0 ? <div key={b.k} className={b.bar} style={{ width: `${(n(r[b.k]) / total) * 100}%` }} /> : null,
+                          )}
+                        </div>
+                      )}
+                    </td>
+                    <td className="num whitespace-nowrap text-xs">
+                      {lim === null ? (
+                        <span className="text-muted-foreground">No limit</span>
+                      ) : lim === 0 ? (
+                        <Badge label="Cash only" tone="amber" />
+                      ) : (
+                        <>
+                          <div className={isOver(r) ? "font-medium text-red-700" : "text-muted-foreground"}>{fmtMoney(lim)}</div>
+                          {isOver(r) && <div className="text-red-600">over by {fmtMoney(total - lim)}</div>}
+                        </>
+                      )}
+                    </td>
+                    <td className="no-print whitespace-nowrap text-right">
+                      <span className="inline-flex items-center gap-1">
+                        {total > 0 && (
+                          <Link className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-sky-700 hover:bg-sky-50" href={`/docs/receipt/new?customer=${s(r.id)}`}>
+                            <BanknoteIcon className="size-3.5" aria-hidden /> Receive
+                          </Link>
+                        )}
+                        <Link className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-sky-700 hover:bg-sky-50" href={customerLedgerHref(s(r.id))}>
+                          <BookOpenIcon className="size-3.5" aria-hidden /> Ledger
+                        </Link>
+                      </span>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+            <tfoot>
+              <tr className="font-semibold">
+                <td>Total ({rows.length} shops)</td>
+                {BUCKETS.map((b) => (
+                  <td key={b.k} className="num whitespace-nowrap">
+                    {fmtMoney(sum(rows, b.k))}
+                  </td>
+                ))}
+                <td className="num whitespace-nowrap">{fmtMoney(sum(rows, "total"))}</td>
+                <td />
+                <td className="no-print" />
+              </tr>
+            </tfoot>
+          </ReportTable>
         )}
         <Pager page={pg} pages={pages} href={(p) => href({ page: p })} />
-      </Card>
+      </ReportSection>
     </>
   );
 }

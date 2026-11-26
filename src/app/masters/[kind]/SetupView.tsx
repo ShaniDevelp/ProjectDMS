@@ -1,8 +1,10 @@
+import { InboxIcon, PlusIcon, SearchIcon, SearchXIcon, SlidersHorizontalIcon, XIcon } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { MasterFormDialog } from "@/components/MasterFormDialog";
-import { MasterRowDelete } from "@/components/MasterRowDelete";
-import { Card, Empty, PageHeader, Summary } from "@/components/ui";
+import { MasterRowActions } from "@/components/MasterRowDelete";
+import { Card, Chips, Empty, PageHeader, Pager, Summary } from "@/components/ui";
+import { buttonVariants } from "@/components/ui/button";
 import type { MasterKind } from "@/lib/docs-meta";
 
 export type Row = Record<string, unknown>;
@@ -39,8 +41,59 @@ export const n = (v: unknown) => Number(v ?? 0);
 export const s = (v: unknown) => (v === null || v === undefined ? "" : String(v));
 const one = (v: string | string[] | undefined) => (typeof v === "string" ? v.trim() : "");
 
+/** Grid classes for the search + filter bar at the top of a Setup list card. */
+export const FILTER_BAR = "grid gap-3 border-b bg-muted/30 p-3 text-sm sm:grid-cols-2 lg:grid-cols-3";
+
+/** Small caption + control, used in the filter bar. */
+export function FilterField({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <label className="grid gap-1.5">
+      <span className="text-xs font-medium text-muted-foreground">{label}</span>
+      {children}
+    </label>
+  );
+}
+
+/** Search box (`name="q"`) with a magnifier icon. */
+export function SearchField({ defaultValue, placeholder }: { defaultValue: string; placeholder: string }) {
+  return (
+    <FilterField label="Search">
+      <span className="relative block">
+        <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+        <input type="search" name="q" defaultValue={defaultValue} placeholder={placeholder} className="input pl-8" />
+      </span>
+    </FilterField>
+  );
+}
+
+/** Apply (submit) + optional Clear link. */
+export function FilterButtons({ clearHref }: { clearHref: string | null }) {
+  return (
+    <div className="flex items-end gap-2">
+      <button className="btn" type="submit">
+        <SlidersHorizontalIcon className="size-4" />
+        Apply
+      </button>
+      {clearHref && (
+        <Link className={buttonVariants({ variant: "ghost", className: "text-muted-foreground" })} href={clearHref}>
+          <XIcon />
+          Clear
+        </Link>
+      )}
+    </div>
+  );
+}
+
+/** Empty-state icons for a list card. */
+export const EmptyIcon = ({ filtered }: { filtered?: boolean }) =>
+  filtered ? (
+    <SearchXIcon className="mx-auto mb-2 size-8 text-muted-foreground/50" aria-hidden />
+  ) : (
+    <InboxIcon className="mx-auto mb-2 size-8 text-muted-foreground/50" aria-hidden />
+  );
+
 /** DB row (snake_case) → form values (camelCase). */
-function toForm(r: Row): Row {
+export function toForm(r: Row): Row {
   return Object.fromEntries(Object.entries(r).map(([k, v]) => [k.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase()), v ?? ""]));
 }
 
@@ -114,7 +167,8 @@ export function SetupView({
         subtitle={c.subtitle}
         actions={
           <Link className="btn-primary" href={href({ new: 1, page: cur > 1 ? cur : null })} scroll={false}>
-            + Add {c.singular}
+            <PlusIcon className="size-4" />
+            Add {c.singular}
           </Link>
         }
       />
@@ -139,18 +193,14 @@ export function SetupView({
         <form
           method="get"
           action={base}
-          className="grid gap-3 border-b border-slate-200 p-3 text-sm sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-[minmax(220px,2fr)_repeat(var(--cols),minmax(140px,1fr))_auto]"
+          className={`${FILTER_BAR} 2xl:grid-cols-[minmax(220px,2fr)_repeat(var(--cols),minmax(140px,1fr))_auto]`}
           style={{ "--cols": selectCols + 1 } as React.CSSProperties}
         >
           {show && <input type="hidden" name="show" value={show} />}
-          <label className="grid gap-1">
-            <span className="text-xs text-slate-500">Search</span>
-            <input type="search" name="q" defaultValue={q} placeholder={c.searchPlaceholder} className="input py-1.5" />
-          </label>
+          <SearchField defaultValue={q} placeholder={c.searchPlaceholder} />
           {(c.selects ?? []).map((x) => (
-            <label key={x.param} className="grid gap-1">
-              <span className="text-xs text-slate-500">{x.label}</span>
-              <select name={x.param} defaultValue={sel[x.param]} className="input py-1.5">
+            <FilterField key={x.param} label={x.label}>
+              <select name={x.param} defaultValue={sel[x.param]} className="input">
                 <option value="">{x.all}</option>
                 {x.options.map((o) => (
                   <option key={o.value} value={o.value}>
@@ -158,61 +208,46 @@ export function SetupView({
                   </option>
                 ))}
               </select>
-            </label>
+            </FilterField>
           ))}
-          <label className="grid gap-1">
-            <span className="text-xs text-slate-500">Sort by</span>
-            <select name="sort" defaultValue={sort} className="input py-1.5">
+          <FilterField label="Sort by">
+            <select name="sort" defaultValue={sort} className="input">
               {Object.entries(c.sorts).map(([k, x]) => (
                 <option key={k} value={k}>
                   {x.label}
                 </option>
               ))}
             </select>
-          </label>
-          <div className="flex items-end gap-2">
-            <button className="btn" type="submit">
-              Apply
-            </button>
-            {anyFilter && (
-              <Link className="pb-2 text-sky-700 hover:underline" href={base}>
-                Clear
-              </Link>
-            )}
-          </div>
+          </FilterField>
+          <FilterButtons clearHref={anyFilter ? base : null} />
         </form>
 
         {/* Status chips */}
-        <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-100 px-3 py-2 text-xs">
-          <span className="mr-1 text-slate-500">Show:</span>
-          {[["", "All"] as const, ...Object.entries(c.shows).map(([k, x]) => [k, x.label] as const)].map(([k, label]) => (
-            <Link
-              key={k || "all"}
-              href={href({ show: k || null })}
-              scroll={false}
-              className={`rounded-full px-2.5 py-1 font-medium ${show === k ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"}`}
-            >
-              {label}
-            </Link>
-          ))}
-          <span className="ml-auto text-slate-500">
-            {sorted.length === 0 ? "Nothing to show" : `Showing ${(cur - 1) * PAGE_SIZE + 1}–${Math.min(cur * PAGE_SIZE, sorted.length)} of ${sorted.length}`}
-          </span>
-        </div>
+        <Chips
+          items={[["", "All"] as const, ...Object.entries(c.shows).map(([k, x]) => [k, x.label] as const)].map(([k, label]) => ({
+            key: k || "all",
+            label,
+            href: href({ show: k || null }),
+            active: show === k,
+          }))}
+          right={sorted.length === 0 ? "Nothing to show" : `Showing ${(cur - 1) * PAGE_SIZE + 1}–${Math.min(cur * PAGE_SIZE, sorted.length)} of ${sorted.length}`}
+        />
 
         {/* ───── List ───── */}
         {rows.length === 0 ? (
           <Empty>
+            <EmptyIcon />
             Nothing here yet.{" "}
-            <Link className="text-sky-700 hover:underline" href={href({ new: 1 })} scroll={false}>
+            <Link className="font-medium text-sky-700 hover:underline" href={href({ new: 1 })} scroll={false}>
               Add the first {c.singular}
             </Link>
             .
           </Empty>
         ) : shown.length === 0 ? (
           <Empty>
+            <EmptyIcon filtered />
             No {c.singular} matches these filters.{" "}
-            <Link className="text-sky-700 hover:underline" href={base}>
+            <Link className="font-medium text-sky-700 hover:underline" href={base}>
               Clear filters
             </Link>
           </Empty>
@@ -233,24 +268,20 @@ export function SetupView({
                 {shown.map((r) => {
                   const id = n(r.id);
                   return (
-                    <tr key={id} className={`${id === editId ? "bg-sky-50" : "hover:bg-slate-50"} ${c.muted?.(r) ? "text-slate-400" : ""}`}>
+                    <tr key={id} className={`transition-colors ${id === editId ? "bg-sky-50" : "hover:bg-muted/50"} ${c.muted?.(r) ? "text-muted-foreground/70" : ""}`}>
                       {c.columns.map((col) => (
                         <td key={col.h} className={col.num ? "num whitespace-nowrap" : ""}>
                           {col.cell(r)}
                         </td>
                       ))}
                       <td className="whitespace-nowrap text-right">
-                        <span className="inline-flex items-center gap-1">
-                          {(c.actions?.(r) ?? []).map((a) => (
-                            <Link key={a.label} className="rounded-md px-2 py-1 text-xs font-medium text-sky-700 hover:bg-sky-50" href={a.href}>
-                              {a.label}
-                            </Link>
-                          ))}
-                          <Link className="rounded-md px-2 py-1 text-xs font-medium text-sky-700 hover:bg-sky-50" href={href({ edit: id, page: cur > 1 ? cur : null })} scroll={false}>
-                            Edit
-                          </Link>
-                          <MasterRowDelete kind={c.kind} id={id} name={s(r.name)} />
-                        </span>
+                        <MasterRowActions
+                          kind={c.kind}
+                          id={id}
+                          name={s(r.name)}
+                          editHref={href({ edit: id, page: cur > 1 ? cur : null })}
+                          links={c.actions?.(r) ?? []}
+                        />
                       </td>
                     </tr>
                   );
@@ -260,27 +291,7 @@ export function SetupView({
           </div>
         )}
 
-        {pages > 1 && (
-          <div className="flex items-center justify-between border-t border-slate-100 px-3 py-2 text-sm">
-            {cur > 1 ? (
-              <Link className="btn" href={href({ page: cur - 1 })}>
-                ← Previous
-              </Link>
-            ) : (
-              <span />
-            )}
-            <span className="text-slate-500">
-              Page {cur} of {pages}
-            </span>
-            {cur < pages ? (
-              <Link className="btn" href={href({ page: cur + 1 })}>
-                Next →
-              </Link>
-            ) : (
-              <span />
-            )}
-          </div>
-        )}
+        <Pager page={cur} pages={pages} href={(p) => href({ page: p })} />
       </Card>
 
       {/* ───── Add / edit popup (opened from the URL) ───── */}

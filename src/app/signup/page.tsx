@@ -16,7 +16,7 @@ export default async function SignUpPage() {
       footer={
         <>
           Already have a login?{" "}
-          <Link href="/login" className="font-medium text-sky-700 hover:underline">
+          <Link href="/login" className="font-medium text-primary underline-offset-4 hover:underline">
             Sign in
           </Link>
         </>

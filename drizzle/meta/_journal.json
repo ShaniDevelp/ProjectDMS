@@ -71,6 +71,13 @@
       "when": 1795521914749,
       "tag": "0009_delivery_pay_reference",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1795627040729,
+      "tag": "0010_supplier_lead_days",
+      "breakpoints": true
     }
   ]
 }

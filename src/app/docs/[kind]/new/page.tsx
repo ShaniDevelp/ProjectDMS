@@ -29,9 +29,9 @@ export default async function NewDocPage({ params, searchParams }: PageProps<"/d
     return (
       <>
         <PageHeader title={`New ${meta.title}`} />
-        <p className="text-sm text-slate-600">
+        <p className="rounded-xl border bg-card px-4 py-5 text-sm text-muted-foreground shadow-xs">
           A {meta.title.toLowerCase()} is created from its source document.{" "}
-          <Link className="text-sky-700 underline" href={docHref(kind === "purchase_bill" ? "grn" : "sales_invoice")}>
+          <Link className="font-medium text-primary underline underline-offset-2" href={docHref(kind === "purchase_bill" ? "grn" : "sales_invoice")}>
             Pick one here
           </Link>
           .

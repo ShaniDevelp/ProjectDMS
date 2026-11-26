@@ -175,6 +175,8 @@ export const suppliers = pgTable("suppliers", {
   name: text("name").notNull(),
   phone: text("phone"),
   address: text("address"),
+  /** Days from ordering to goods arriving. Smart reorder orders early enough to cover this gap. */
+  leadDays: integer("lead_days").notNull().default(3),
   createdAt: createdAt(),
 }, (t) => [uniqueIndex("suppliers_dist_name_uq").on(t.distributorId, t.name)]);
 

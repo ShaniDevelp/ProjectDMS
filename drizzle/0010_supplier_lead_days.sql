@@ -1,0 +1,1 @@
+ALTER TABLE "suppliers" ADD COLUMN "lead_days" integer DEFAULT 3 NOT NULL;

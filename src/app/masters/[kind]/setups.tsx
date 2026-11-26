@@ -8,7 +8,7 @@ const byName = (a: Row, b: Row) => s(a.name).localeCompare(s(b.name));
 const desc = (k: string) => (a: Row, b: Row) => n(b[k]) - n(a[k]) || byName(a, b);
 const newest = (a: Row, b: Row) => n(b.id) - n(a.id);
 const sum = (rows: Row[], k: string) => rows.reduce((t, r) => t + n(r[k]), 0);
-const dim = (x: React.ReactNode) => <span className="text-slate-300">{x}</span>;
+const dim = (x: React.ReactNode) => <span className="text-muted-foreground/50">{x}</span>;
 const date = (v: unknown, none = "Never") => (v ? <span className="whitespace-nowrap">{fmtDate(s(v))}</span> : dim(none));
 
 // ───── Items ─────
@@ -68,11 +68,11 @@ const items: SetupConfig = {
       cell: (r) => (
         <div className="min-w-48">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="font-medium text-slate-900">{s(r.name)}</span>
+            <span className="font-medium text-foreground">{s(r.name)}</span>
             {Boolean(r.has_batch) && <Badge label="Batch" tone="blue" />}
             {!r.active && <Badge label="Inactive" tone="gray" />}
           </div>
-          <div className="text-xs text-slate-500">
+          <div className="text-xs text-muted-foreground">
             {s(r.code)}
             {n(r.pcs_per_carton) > 1 ? ` · ${n(r.pcs_per_carton)} pcs/ctn` : " · sold by piece"}
           </div>
@@ -85,7 +85,7 @@ const items: SetupConfig = {
       cell: (r) => (
         <>
           <div className="font-medium">{n(r.sell_rate) ? fmtMoney(n(r.sell_rate)) : dim("No price")}</div>
-          <div className="text-xs text-slate-500">buy {n(r.buy_rate) ? fmtMoney(n(r.buy_rate)) : "—"}</div>
+          <div className="text-xs text-muted-foreground">buy {n(r.buy_rate) ? fmtMoney(n(r.buy_rate)) : "—"}</div>
         </>
       ),
     },
@@ -98,7 +98,7 @@ const items: SetupConfig = {
         return (
           <>
             <div className={`font-medium ${m < 0 ? "text-red-700" : m < 3 ? "text-amber-700" : "text-emerald-700"}`}>{m.toFixed(1)}%</div>
-            <div className="text-xs text-slate-500">
+            <div className="text-xs text-muted-foreground">
               {m < 0 ? "loss " : ""}
               {fmtMoney(Math.abs(n(r.sell_rate) - n(r.buy_rate)))}/pc
             </div>
@@ -115,7 +115,7 @@ const items: SetupConfig = {
             {n(r.stock) ? fmtQty(n(r.stock), n(r.pcs_per_carton)) : "0"}
             {isOut(r) ? " · out" : isLow(r) ? " · low" : ""}
           </div>
-          <div className="text-xs text-slate-500">
+          <div className="text-xs text-muted-foreground">
             {fmtMoney(n(r.stock_value))}
             {n(r.reorder_level) > 0 ? ` · reorder at ${n(r.reorder_level)}` : ""}
           </div>
@@ -168,10 +168,10 @@ const suppliers: SetupConfig = {
       h: "Supplier",
       cell: (r) => (
         <div className="min-w-48">
-          <div className="font-medium text-slate-900">{s(r.name)}</div>
-          <div className="text-xs text-slate-500">{s(r.phone) || "No phone"}</div>
+          <div className="font-medium text-foreground">{s(r.name)}</div>
+          <div className="text-xs text-muted-foreground">{s(r.phone) || "No phone"}</div>
           {Boolean(r.address) && (
-            <div className="max-w-64 truncate text-xs text-slate-400" title={s(r.address)}>
+            <div className="max-w-64 truncate text-xs text-muted-foreground/80" title={s(r.address)}>
               {s(r.address)}
             </div>
           )}
@@ -250,7 +250,7 @@ const warehouses: SetupConfig = {
       h: "Place",
       cell: (r) => (
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="font-medium text-slate-900">{s(r.name)}</span>
+          <span className="font-medium text-foreground">{s(r.name)}</span>
           {r.kind === "van" ? <Badge label="Van" tone="blue" /> : <Badge label="Warehouse" tone="gray" />}
           {!r.active && <Badge label="Inactive" tone="gray" />}
         </div>
@@ -298,10 +298,10 @@ const salespersons: SetupConfig = {
       cell: (r) => (
         <div>
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="font-medium text-slate-900">{s(r.name)}</span>
+            <span className="font-medium text-foreground">{s(r.name)}</span>
             {!r.active && <Badge label="Inactive" tone="gray" />}
           </div>
-          <div className="text-xs text-slate-500">{s(r.phone) || "No phone"}</div>
+          <div className="text-xs text-muted-foreground">{s(r.phone) || "No phone"}</div>
         </div>
       ),
     },
@@ -376,8 +376,8 @@ const territories = (all: Opt[]): SetupConfig => ({
       h: "Area",
       cell: (r) => (
         <div>
-          <div className="font-medium text-slate-900">{s(r.name)}</div>
-          <div className="text-xs text-slate-500">{r.parent ? `in ${s(r.parent)}` : "Top level"}</div>
+          <div className="font-medium text-foreground">{s(r.name)}</div>
+          <div className="text-xs text-muted-foreground">{r.parent ? `in ${s(r.parent)}` : "Top level"}</div>
         </div>
       ),
     },

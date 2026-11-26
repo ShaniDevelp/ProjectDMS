@@ -1,17 +1,16 @@
+import { PlusIcon } from "lucide-react";
 import Link from "next/link";
 import { MasterFormDialog } from "@/components/MasterFormDialog";
-import { MasterRowDelete } from "@/components/MasterRowDelete";
-import { Badge, Card, customerLedgerHref, Empty, PageHeader, Summary } from "@/components/ui";
+import { MasterRowActions } from "@/components/MasterRowDelete";
+import { Badge, Card, Chips, customerLedgerHref, Empty, PageHeader, Pager, Summary } from "@/components/ui";
 import { fmtMoney } from "@/lib/docs-meta";
 import { formOptions, mastersList } from "@/server/queries";
+import { EmptyIcon, FILTER_BAR, FilterButtons, FilterField, fmtDate, n, type Row, s, SearchField, toForm } from "./SetupView";
 
-type Row = Record<string, unknown>;
 type SP = Record<string, string | string[] | undefined>;
 
 const BASE = "/masters/customers";
 const PAGE_SIZE = 50;
-const n = (v: unknown) => Number(v ?? 0);
-const s = (v: unknown) => (v === null || v === undefined ? "" : String(v));
 const one = (v: string | string[] | undefined) => (typeof v === "string" ? v.trim() : "");
 
 const SHOWS = {
@@ -33,23 +32,11 @@ const SORTS = {
 } as const;
 type Sort = keyof typeof SORTS;
 
-/** DB row (snake_case) → form values (camelCase). */
-function toForm(r: Row): Row {
-  return Object.fromEntries(Object.entries(r).map(([k, v]) => [k.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase()), v ?? ""]));
-}
-
 /** Distinct customer types in use, most used first. */
 function typesInUse(rows: Row[]) {
   const count = new Map<string, number>();
   for (const r of rows) if (r.customer_type) count.set(s(r.customer_type), (count.get(s(r.customer_type)) ?? 0) + 1);
   return [...count].sort((a, b) => b[1] - a[1]).map(([t]) => t);
-}
-
-/** "2026-12-05" → "5 Dec 2026" */
-function fmtDate(iso: string) {
-  const [y, m, d] = iso.split("-").map(Number);
-  if (!y || !m || !d) return iso;
-  return `${d} ${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][m - 1]} ${y}`;
 }
 
 const limitOf = (r: Row) => (r.credit_limit === null || r.credit_limit === "" || r.credit_limit === undefined ? null : n(r.credit_limit));
@@ -150,7 +137,8 @@ export async function CustomersSetup({ sp }: { sp: SP }) {
         subtitle="Shops you sell to. Search, filter, and open any shop's credit ledger."
         actions={
           <Link className="btn-primary" href={href({ new: 1, page: page > 1 ? page : null })} scroll={false}>
-            + Add customer
+            <PlusIcon className="size-4" />
+            Add customer
           </Link>
         }
       />
@@ -193,24 +181,19 @@ export async function CustomersSetup({ sp }: { sp: SP }) {
 
       <Card>
         {/* ───── Search + filters ───── */}
-        <form method="get" action={BASE} className="grid gap-3 border-b border-slate-200 p-3 text-sm sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-[minmax(220px,2fr)_repeat(4,minmax(130px,1fr))_auto]">
+        <form method="get" action={BASE} className={`${FILTER_BAR} 2xl:grid-cols-[minmax(220px,2fr)_repeat(4,minmax(130px,1fr))_auto]`}>
           {show && <input type="hidden" name="show" value={show} />}
-          <label className="grid gap-1">
-            <span className="text-xs text-slate-500">Search</span>
-            <input type="search" name="q" defaultValue={q} placeholder="Shop, owner, phone or address…" className="input py-1.5" />
-          </label>
-          <label className="grid gap-1">
-            <span className="text-xs text-slate-500">Type</span>
-            <select name="type" defaultValue={type} className="input py-1.5">
+          <SearchField defaultValue={q} placeholder="Shop, owner, phone or address…" />
+          <FilterField label="Type">
+            <select name="type" defaultValue={type} className="input">
               <option value="">All types</option>
               {types.map((t) => (
                 <option key={t}>{t}</option>
               ))}
             </select>
-          </label>
-          <label className="grid gap-1">
-            <span className="text-xs text-slate-500">Area</span>
-            <select name="area" defaultValue={area} className="input py-1.5">
+          </FilterField>
+          <FilterField label="Area">
+            <select name="area" defaultValue={area} className="input">
               <option value="">All areas</option>
               {opts.territories.map((t) => (
                 <option key={t.id} value={t.id}>
@@ -219,10 +202,9 @@ export async function CustomersSetup({ sp }: { sp: SP }) {
               ))}
               <option value="none">— No area —</option>
             </select>
-          </label>
-          <label className="grid gap-1">
-            <span className="text-xs text-slate-500">Salesperson</span>
-            <select name="rep" defaultValue={rep} className="input py-1.5">
+          </FilterField>
+          <FilterField label="Salesperson">
+            <select name="rep" defaultValue={rep} className="input">
               <option value="">All salespersons</option>
               {opts.salespersons.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -231,63 +213,45 @@ export async function CustomersSetup({ sp }: { sp: SP }) {
               ))}
               <option value="none">— Not assigned —</option>
             </select>
-          </label>
-          <label className="grid gap-1">
-            <span className="text-xs text-slate-500">Sort by</span>
-            <select name="sort" defaultValue={sort} className="input py-1.5">
+          </FilterField>
+          <FilterField label="Sort by">
+            <select name="sort" defaultValue={sort} className="input">
               {Object.entries(SORTS).map(([k, label]) => (
                 <option key={k} value={k}>
                   {label}
                 </option>
               ))}
             </select>
-          </label>
-          <div className="flex items-end gap-2">
-            <button className="btn" type="submit">
-              Apply
-            </button>
-            {anyFilter && (
-              <Link className="pb-2 text-sky-700 hover:underline" href={BASE}>
-                Clear
-              </Link>
-            )}
-          </div>
+          </FilterField>
+          <FilterButtons clearHref={anyFilter ? BASE : null} />
         </form>
 
         {/* Status chips: quick one-click filters */}
-        <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-100 px-3 py-2 text-xs">
-          <span className="mr-1 text-slate-500">Show:</span>
-          {[["", "All"] as const, ...Object.entries(SHOWS)].map(([k, label]) => {
-            const on = show === k;
-            return (
-              <Link
-                key={k || "all"}
-                href={href({ show: k || null })}
-                scroll={false}
-                className={`rounded-full px-2.5 py-1 font-medium ${on ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"}`}
-              >
-                {label}
-              </Link>
-            );
-          })}
-          <span className="ml-auto text-slate-500">
-            {sorted.length === 0 ? "No customers" : `Showing ${(cur - 1) * PAGE_SIZE + 1}–${Math.min(cur * PAGE_SIZE, sorted.length)} of ${sorted.length}`}
-          </span>
-        </div>
+        <Chips
+          items={[["", "All"] as const, ...Object.entries(SHOWS)].map(([k, label]) => ({
+            key: k || "all",
+            label,
+            href: href({ show: k || null }),
+            active: show === k,
+          }))}
+          right={sorted.length === 0 ? "No customers" : `Showing ${(cur - 1) * PAGE_SIZE + 1}–${Math.min(cur * PAGE_SIZE, sorted.length)} of ${sorted.length}`}
+        />
 
         {/* ───── List ───── */}
         {rows.length === 0 ? (
           <Empty>
+            <EmptyIcon />
             No customers yet.{" "}
-            <Link className="text-sky-700 hover:underline" href={href({ new: 1 })} scroll={false}>
+            <Link className="font-medium text-sky-700 hover:underline" href={href({ new: 1 })} scroll={false}>
               Add your first shop
             </Link>
             .
           </Empty>
         ) : shown.length === 0 ? (
           <Empty>
+            <EmptyIcon filtered />
             No customer matches these filters.{" "}
-            <Link className="text-sky-700 hover:underline" href={BASE}>
+            <Link className="font-medium text-sky-700 hover:underline" href={BASE}>
               Clear filters
             </Link>
           </Empty>
@@ -312,7 +276,7 @@ export async function CustomersSetup({ sp }: { sp: SP }) {
                   const bal = n(r.balance);
                   const used = lim && lim > 0 ? Math.min(100, Math.max(0, (bal / lim) * 100)) : 0;
                   return (
-                    <tr key={id} className={id === editId ? "bg-sky-50" : "hover:bg-slate-50"}>
+                    <tr key={id} className={id === editId ? "bg-sky-50" : "hover:bg-muted/50"}>
                       <td className="min-w-52">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Link className="font-medium text-sky-700 hover:underline" href={`/customers/${id}`}>
@@ -321,34 +285,34 @@ export async function CustomersSetup({ sp }: { sp: SP }) {
                           {Boolean(r.blocked) && <Badge label="Blocked" tone="red" />}
                           {Boolean(r.credit_override) && <Badge label="Limit override" tone="blue" />}
                         </div>
-                        <div className="text-xs text-slate-500">
-                          {[r.owner_name, r.phone].filter(Boolean).map(s).join(" · ") || <span className="text-slate-300">No contact</span>}
+                        <div className="text-xs text-muted-foreground">
+                          {[r.owner_name, r.phone].filter(Boolean).map(s).join(" · ") || <span className="text-muted-foreground/50">No contact</span>}
                         </div>
-                        {Boolean(r.address) && <div className="max-w-64 truncate text-xs text-slate-400" title={s(r.address)}>{s(r.address)}</div>}
+                        {Boolean(r.address) && <div className="max-w-64 truncate text-xs text-muted-foreground/80" title={s(r.address)}>{s(r.address)}</div>}
                       </td>
-                      <td>{r.customer_type ? <Badge label={s(r.customer_type)} tone="gray" /> : <span className="text-slate-300">—</span>}</td>
+                      <td>{r.customer_type ? <Badge label={s(r.customer_type)} tone="gray" /> : <span className="text-muted-foreground/50">—</span>}</td>
                       <td className="whitespace-nowrap">
-                        <div>{s(r.territory) || <span className="text-slate-300">No area</span>}</div>
-                        <div className="text-xs text-slate-500">{s(r.salesperson) || "Not assigned"}</div>
+                        <div>{s(r.territory) || <span className="text-muted-foreground/50">No area</span>}</div>
+                        <div className="text-xs text-muted-foreground">{s(r.salesperson) || "Not assigned"}</div>
                       </td>
                       <td className="num whitespace-nowrap">
                         {lim === null ? (
-                          <span className="text-slate-500">No limit</span>
+                          <span className="text-muted-foreground">No limit</span>
                         ) : lim === 0 ? (
                           <Badge label="Cash only" tone="amber" />
                         ) : (
                           <>
                             <div>{fmtMoney(lim)}</div>
-                            <div className="ml-auto mt-1 h-1.5 w-24 overflow-hidden rounded-full bg-slate-100" title={`${used.toFixed(0)}% used`}>
+                            <div className="ml-auto mt-1 h-1.5 w-24 overflow-hidden rounded-full bg-muted" title={`${used.toFixed(0)}% used`}>
                               <div className={`h-full ${isOver(r) ? "bg-red-500" : used >= 80 ? "bg-amber-500" : "bg-emerald-500"}`} style={{ width: `${used}%` }} />
                             </div>
                           </>
                         )}
-                        <div className="text-xs text-slate-500">{n(r.credit_days) ? `${n(r.credit_days)} days to pay` : "Pay on delivery"}</div>
+                        <div className="text-xs text-muted-foreground">{n(r.credit_days) ? `${n(r.credit_days)} days to pay` : "Pay on delivery"}</div>
                       </td>
                       <td className="num whitespace-nowrap">
                         <Link
-                          className={`font-medium hover:underline ${bal > 0 ? (isOver(r) ? "text-red-700" : "text-slate-900") : "text-slate-400"}`}
+                          className={`font-medium hover:underline ${bal > 0 ? (isOver(r) ? "text-red-700" : "text-foreground") : "text-muted-foreground/80"}`}
                           href={customerLedgerHref(id)}
                           title="Open credit ledger"
                         >
@@ -364,17 +328,15 @@ export async function CustomersSetup({ sp }: { sp: SP }) {
                           <div className="text-xs font-medium text-red-600">over limit</div>
                         ) : null}
                       </td>
-                      <td className="whitespace-nowrap text-slate-600">{r.last_sale ? fmtDate(s(r.last_sale)) : <span className="text-slate-300">Never</span>}</td>
+                      <td className="whitespace-nowrap text-muted-foreground">{r.last_sale ? fmtDate(s(r.last_sale)) : <span className="text-muted-foreground/50">Never</span>}</td>
                       <td className="whitespace-nowrap text-right">
-                        <span className="inline-flex items-center gap-1">
-                          <Link className="rounded-md px-2 py-1 text-xs font-medium text-sky-700 hover:bg-sky-50" href={customerLedgerHref(id)}>
-                            Ledger
-                          </Link>
-                          <Link className="rounded-md px-2 py-1 text-xs font-medium text-sky-700 hover:bg-sky-50" href={href({ edit: id, page: cur > 1 ? cur : null })} scroll={false}>
-                            Edit
-                          </Link>
-                          <MasterRowDelete kind="customers" id={id} name={s(r.name)} />
-                        </span>
+                        <MasterRowActions
+                          kind="customers"
+                          id={id}
+                          name={s(r.name)}
+                          editHref={href({ edit: id, page: cur > 1 ? cur : null })}
+                          links={[{ label: "Ledger", href: customerLedgerHref(id) }]}
+                        />
                       </td>
                     </tr>
                   );
@@ -384,27 +346,7 @@ export async function CustomersSetup({ sp }: { sp: SP }) {
           </div>
         )}
 
-        {pages > 1 && (
-          <div className="flex items-center justify-between border-t border-slate-100 px-3 py-2 text-sm">
-            {cur > 1 ? (
-              <Link className="btn" href={href({ page: cur - 1 })}>
-                ← Previous
-              </Link>
-            ) : (
-              <span />
-            )}
-            <span className="text-slate-500">
-              Page {cur} of {pages}
-            </span>
-            {cur < pages ? (
-              <Link className="btn" href={href({ page: cur + 1 })}>
-                Next →
-              </Link>
-            ) : (
-              <span />
-            )}
-          </div>
-        )}
+        <Pager page={cur} pages={pages} href={(p) => href({ page: p })} />
       </Card>
 
       {/* ───── Add / edit popup (opened from the URL) ───── */}

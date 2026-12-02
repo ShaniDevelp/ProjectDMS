@@ -38,6 +38,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import Link from "next/link";
+import { LinkPending } from "./LinkPending";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -382,6 +383,7 @@ export function Sidebar() {
                             {on && <span className="absolute inset-y-2 left-0 w-[3px] rounded-full bg-sky-400 shadow-[0_0_8px] shadow-sky-400/60" aria-hidden />}
                             <l.icon className={cn("size-[18px] shrink-0 transition-colors", on ? "text-sky-300" : "text-slate-400")} aria-hidden />
                             {!compact && <span className="truncate">{l.label}</span>}
+                            <LinkPending className={compact ? "absolute top-1 right-1 size-2.5" : "ml-auto text-sky-300"} />
                           </Link>
                         </RailTip>
                       </li>

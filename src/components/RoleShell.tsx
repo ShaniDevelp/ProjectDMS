@@ -2,6 +2,7 @@
 
 import { HouseIcon, ListIcon, PlusIcon, StoreIcon, TruckIcon, type LucideIcon } from "lucide-react";
 import Link from "next/link";
+import { LinkPending } from "./LinkPending";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
 import type { Role } from "@/lib/roles";
@@ -63,6 +64,7 @@ export function RoleShell({
           <Icon className="size-[22px]" strokeWidth={active ? 2.2 : 1.8} aria-hidden />
         </span>
         {t.label}
+        <LinkPending className="absolute top-1.5 right-[calc(50%-1.75rem)] size-2.5 text-primary" />
       </Link>
     );
   };

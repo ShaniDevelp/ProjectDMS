@@ -8,6 +8,7 @@ import { saveMasterAction } from "@/app/actions";
 import { Checkbox } from "@/components/ui/checkbox";
 import type { MasterKind } from "@/lib/docs-meta";
 import { toast } from "@/lib/toast";
+import { forgetDialog } from "./DialogLink";
 import { flashHref } from "./Flash";
 import { FormAlert, PendingButton } from "./FormBits";
 
@@ -278,6 +279,7 @@ export function MasterForm({
         return onSaved(res.row ?? {});
       }
       // Navigating with a ?msg= flash shows the success toast.
+      forgetDialog();
       router.push(
         flashHref(
           returnHref ?? `/masters/${kind}`,

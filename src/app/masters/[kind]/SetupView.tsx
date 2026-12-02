@@ -1,7 +1,8 @@
 import { InboxIcon, PlusIcon, SearchIcon, SearchXIcon, SlidersHorizontalIcon, XIcon } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { MasterFormDialog } from "@/components/MasterFormDialog";
+import { DialogLink } from "@/components/DialogLink";
+import { MasterDialogHost } from "@/components/MasterDialogHost";
 import { MasterRowActions } from "@/components/MasterRowDelete";
 import { Card, Chips, Empty, PageHeader, Pager, Summary } from "@/components/ui";
 import { buttonVariants } from "@/components/ui/button";
@@ -129,7 +130,6 @@ export function SetupView({
   const page = Math.max(1, Number(one(sp.page)) || 1);
   const sel = Object.fromEntries((c.selects ?? []).map((x) => [x.param, one(sp[x.param])]));
   const editId = Number(one(sp.edit)) || null;
-  const adding = one(sp.new) === "1";
 
   /** Current URL with some params changed ("" / null removes). Changing a filter resets paging unless `page` is given. */
   const href = (patch: Record<string, string | number | null>) => {
@@ -154,10 +154,8 @@ export function SetupView({
   const pages = Math.max(1, Math.ceil(sorted.length / PAGE_SIZE));
   const cur = Math.min(page, pages);
   const shown = sorted.slice((cur - 1) * PAGE_SIZE, cur * PAGE_SIZE);
-  const listHref = href({ page: cur > 1 ? cur : null });
   const cards = c.cards(matched);
   const anyFilter = Boolean(q || show || Object.values(sel).some(Boolean));
-  const editing = editId ? rows.find((r) => n(r.id) === editId) : null;
   const selectCols = (c.selects ?? []).length;
 
   return (
@@ -166,10 +164,10 @@ export function SetupView({
         title={c.title}
         subtitle={c.subtitle}
         actions={
-          <Link className="btn-primary" href={href({ new: 1, page: cur > 1 ? cur : null })} scroll={false}>
+          <DialogLink className="btn-primary" href={href({ new: 1, page: cur > 1 ? cur : null })}>
             <PlusIcon className="size-4" />
             Add {c.singular}
-          </Link>
+          </DialogLink>
         }
       />
 
@@ -238,9 +236,9 @@ export function SetupView({
           <Empty>
             <EmptyIcon />
             Nothing here yet.{" "}
-            <Link className="font-medium text-sky-700 hover:underline" href={href({ new: 1 })} scroll={false}>
+            <DialogLink className="font-medium text-sky-700 hover:underline" href={href({ new: 1 })}>
               Add the first {c.singular}
-            </Link>
+            </DialogLink>
             .
           </Empty>
         ) : shown.length === 0 ? (
@@ -294,20 +292,8 @@ export function SetupView({
         <Pager page={cur} pages={pages} href={(p) => href({ page: p })} />
       </Card>
 
-      {/* ───── Add / edit popup (opened from the URL) ───── */}
-      {(adding || editing) && (
-        <MasterFormDialog
-          key={editing ? `edit-${editId}` : "new"}
-          title={editing ? `Edit ${s(editing.name)}` : `Add ${c.singular}`}
-          subtitle={editing ? "Change the details and save." : "Fields marked * are required."}
-          closeHref={listHref}
-          kind={c.kind}
-          editId={editing ? editId : null}
-          initial={editing ? toForm(editing) : null}
-          territories={territories}
-          salespersons={salespersons}
-        />
-      )}
+      {/* ───── Add / edit popup (?new=1 / ?edit=ID, opened on the client) ───── */}
+      <MasterDialogHost rows={rows.map(toForm)} singular={c.singular} kind={c.kind} territories={territories} salespersons={salespersons} />
     </>
   );
 }

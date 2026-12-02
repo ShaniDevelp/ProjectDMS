@@ -2,6 +2,7 @@
 
 import { MoreHorizontalIcon, PencilIcon, Trash2Icon } from "lucide-react";
 import Link from "next/link";
+import { DialogLink } from "./DialogLink";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { deleteMasterAction } from "@/app/actions";
@@ -124,10 +125,10 @@ export function MasterRowActions({
   return (
     <span className="inline-flex items-center gap-0.5">
       <Button asChild variant="ghost" size="sm" className="h-7 px-2 text-xs text-sky-700 hover:bg-sky-50 hover:text-sky-800">
-        <Link href={editHref} scroll={false}>
+        <DialogLink href={editHref}>
           <PencilIcon className="size-3.5" />
           Edit
-        </Link>
+        </DialogLink>
       </Button>
       <DropdownMenu modal={false}>
         <DropdownMenuTrigger asChild>
@@ -143,10 +144,10 @@ export function MasterRowActions({
             </DropdownMenuItem>
           ))}
           <DropdownMenuItem asChild>
-            <Link href={editHref} scroll={false}>
+            <DialogLink href={editHref}>
               <PencilIcon />
               Edit
-            </Link>
+            </DialogLink>
           </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem variant="destructive" onSelect={() => setDeleting(true)}>

@@ -64,12 +64,24 @@ function createTenantPool(): Pool {
         }
       }));
 
+  /**
+   * Tenant each pooled connection was last set to. The setting is session-level and only ever written here, outside any
+   * transaction, so while it matches we can skip re-sending it: one network round trip saved per query, which matters a
+   * lot when the database is far away. A client released with an error is destroyed by the pool, taking its entry along.
+   */
+  const tenantOf = new WeakMap<PoolClient, string>();
+
   const connect = async (): Promise<PoolClient> => {
     const tenant = await currentTenant();
+    const want = tenant === null ? "" : String(tenant);
     const client = await rawConnect();
     try {
       await assertRestrictedRole(client);
-      await client.query("SELECT set_config('app.distributor_id', $1, false)", [tenant === null ? "" : String(tenant)]);
+      if (tenantOf.get(client) !== want) {
+        tenantOf.delete(client);
+        await client.query("SELECT set_config('app.distributor_id', $1, false)", [want]);
+        tenantOf.set(client, want);
+      }
     } catch (e) {
       client.release(e as Error);
       throw e;

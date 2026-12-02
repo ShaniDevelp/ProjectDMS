@@ -1,6 +1,7 @@
 import { PlusIcon } from "lucide-react";
 import Link from "next/link";
-import { MasterFormDialog } from "@/components/MasterFormDialog";
+import { DialogLink } from "@/components/DialogLink";
+import { MasterDialogHost } from "@/components/MasterDialogHost";
 import { MasterRowActions } from "@/components/MasterRowDelete";
 import { Badge, Card, Chips, customerLedgerHref, Empty, PageHeader, Pager, Summary } from "@/components/ui";
 import { fmtMoney } from "@/lib/docs-meta";
@@ -74,7 +75,6 @@ export async function CustomersSetup({ sp }: { sp: SP }) {
   const sort = (one(sp.sort) in SORTS ? one(sp.sort) : "name") as Sort;
   const page = Math.max(1, Number(one(sp.page)) || 1);
   const editId = Number(one(sp.edit)) || null;
-  const adding = one(sp.new) === "1";
 
   /** Current URL with some params changed ("" / null removes). Filters reset paging unless `page` is given. */
   const href = (patch: Record<string, string | number | null>) => {
@@ -85,7 +85,6 @@ export async function CustomersSetup({ sp }: { sp: SP }) {
     const qs = u.toString();
     return qs ? `${BASE}?${qs}` : BASE;
   };
-  const listHref = href({ page: page > 1 ? page : null }); // where popups return to
 
   const needle = q.toLowerCase();
   const digits = q.replace(/\D/g, "");
@@ -127,7 +126,6 @@ export async function CustomersSetup({ sp }: { sp: SP }) {
   const totalOverdue = overdue.reduce((t, r) => t + n(r.overdue), 0);
 
   const types = typesInUse(rows);
-  const editing = editId ? rows.find((r) => n(r.id) === editId) : null;
   const anyFilter = Boolean(q || type || area || rep || show);
 
   return (
@@ -136,10 +134,10 @@ export async function CustomersSetup({ sp }: { sp: SP }) {
         title="Customers"
         subtitle="Shops you sell to. Search, filter, and open any shop's credit ledger."
         actions={
-          <Link className="btn-primary" href={href({ new: 1, page: page > 1 ? page : null })} scroll={false}>
+          <DialogLink className="btn-primary" href={href({ new: 1, page: page > 1 ? page : null })}>
             <PlusIcon className="size-4" />
             Add customer
-          </Link>
+          </DialogLink>
         }
       />
 
@@ -242,9 +240,9 @@ export async function CustomersSetup({ sp }: { sp: SP }) {
           <Empty>
             <EmptyIcon />
             No customers yet.{" "}
-            <Link className="font-medium text-sky-700 hover:underline" href={href({ new: 1 })} scroll={false}>
+            <DialogLink className="font-medium text-sky-700 hover:underline" href={href({ new: 1 })}>
               Add your first shop
-            </Link>
+            </DialogLink>
             .
           </Empty>
         ) : shown.length === 0 ? (
@@ -349,21 +347,16 @@ export async function CustomersSetup({ sp }: { sp: SP }) {
         <Pager page={cur} pages={pages} href={(p) => href({ page: p })} />
       </Card>
 
-      {/* ───── Add / edit popup (opened from the URL) ───── */}
-      {(adding || editing) && (
-        <MasterFormDialog
-          key={editing ? `edit-${editId}` : "new"}
-          title={editing ? `Edit ${s(editing.name)}` : "Add customer"}
-          subtitle={editing ? "Change the shop's details or credit terms." : "Fields marked * are required."}
-          closeHref={listHref}
-          kind="customers"
-          editId={editing ? editId : null}
-          initial={editing ? toForm(editing) : null}
-          territories={opts.territories}
-          salespersons={opts.salespersons}
-          customerTypes={types}
-        />
-      )}
+      {/* ───── Add / edit popup (?new=1 / ?edit=ID, opened on the client) ───── */}
+      <MasterDialogHost
+        rows={rows.map(toForm)}
+        singular="customer"
+        editSubtitle="Change the shop's details or credit terms."
+        kind="customers"
+        territories={opts.territories}
+        salespersons={opts.salespersons}
+        customerTypes={types}
+      />
     </>
   );
 }

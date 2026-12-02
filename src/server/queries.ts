@@ -635,21 +635,6 @@ export type SalesFilter = { customerIds?: number[]; salespersonIds?: number[] };
 /** " AND col IN (1, 2)" when the list has ids, else nothing. */
 const inIds = (col: SQL, ids?: number[]) => (ids?.length ? sql` AND ${col} IN (${sql.join(ids.map((x) => sql`${x}`), sql`, `)})` : sql``);
 
-export async function salesBySalesperson(from: string, to: string, f: SalesFilter = {}) {
-  const cust = (col: SQL) => inIds(col, f.customerIds);
-  const rep = (col: SQL) => inIds(col, f.salespersonIds);
-  return q(sql`
-    SELECT i.salesperson_id, coalesce(sp.name, '(none)') AS salesperson, count(DISTINCT i.id)::int AS invoices, count(DISTINCT i.customer_id)::int AS shops,
-      sum(i.total) AS sales, sum(i.cost) AS cost, sum(i.total) - sum(i.cost) AS margin,
-      coalesce((SELECT sum(r.total) FROM sales_returns r JOIN sales_invoices ii ON ii.id = r.invoice_id
-        WHERE r.status='submitted' AND r.date BETWEEN ${from}::date AND ${to}::date AND ii.salesperson_id IS NOT DISTINCT FROM i.salesperson_id${cust(sql`r.customer_id`)}), 0) AS returns,
-      coalesce((SELECT sum(rc.amount) FROM receipts rc WHERE rc.status='submitted' AND rc.date BETWEEN ${from}::date AND ${to}::date
-        AND rc.salesperson_id IS NOT DISTINCT FROM i.salesperson_id${cust(sql`rc.customer_id`)}), 0) AS collected
-    FROM sales_invoices i LEFT JOIN salespersons sp ON sp.id = i.salesperson_id
-    WHERE i.status='submitted' AND i.date BETWEEN ${from}::date AND ${to}::date${cust(sql`i.customer_id`)}${rep(sql`i.salesperson_id`)}
-    GROUP BY i.salesperson_id, sp.name ORDER BY sales DESC`);
-}
-
 /** Sales report: every invoice in the period with its shop, order, delivery, returns and payment state. */
 export async function salesInvoicesReport(from: string, to: string, f: SalesFilter = {}) {
   const rows = await q(sql`
@@ -678,7 +663,7 @@ export async function salesInvoicesReport(from: string, to: string, f: SalesFilt
 export async function salesReportChoices() {
   const [customers, salespersons] = await Promise.all([
     q<{ id: number; name: string }>(sql`SELECT id, name FROM customers ORDER BY name`),
-    q<{ id: number; name: string }>(sql`SELECT id, name FROM salespersons ORDER BY name`),
+    q<{ id: number; name: string }>(sql`SELECT id, name FROM salespersons WHERE role = 'salesperson' ORDER BY name`),
   ]);
   return { customers, salespersons };
 }

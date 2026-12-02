@@ -6,6 +6,7 @@ import { db } from "@/db";
 import type { SessionUser } from "./auth/session";
 import { logDoc } from "./activity";
 import { deleteDraft } from "./drafts";
+import { coversShop } from "./coverage";
 import { badgeFor, soProgressSql } from "./queries";
 import { createSalesOrder, submitSalesOrder } from "./selling";
 import { DomainError, today, toNum } from "./util";
@@ -67,14 +68,14 @@ export async function repDashboard(sp: number) {
           AND EXISTS (SELECT 1 FROM so_lines l WHERE l.so_id = so.id AND l.invoiced_qty < l.qty)) AS to_deliver,
         (SELECT coalesce(sum(greatest(l.qty - l.invoiced_qty, 0) * l.rate), 0) FROM so_lines l JOIN sales_orders so ON so.id = l.so_id
           WHERE so.status = 'submitted' AND NOT so.closed AND so.salesperson_id = ${sp}) AS to_deliver_amt,
-        (SELECT count(*)::int FROM customers WHERE salesperson_id = ${sp} AND NOT blocked) AS shops,
+        (SELECT count(*)::int FROM customers c WHERE ${coversShop(sp)} AND NOT c.blocked) AS shops,
         (SELECT count(DISTINCT customer_id)::int FROM sales_orders WHERE status = 'submitted' AND salesperson_id = ${sp} AND date >= ${monthStart} AND date <= ${d}) AS shops_ordered,
         (SELECT coalesce(sum(pl.amount), 0) FROM party_ledger pl JOIN customers c ON c.id = pl.party_id
-          WHERE pl.party_type = 'customer' AND c.salesperson_id = ${sp}) AS owed`),
+          WHERE pl.party_type = 'customer' AND ${coversShop(sp)}) AS owed`),
     // His shops' bills that are past due: what to chase.
     q(sql`SELECT i.id, i.no, c.id AS customer_id, c.name AS customer, (${d}::date - i.due_date) AS days, ${openInv} AS open
       FROM sales_invoices i JOIN customers c ON c.id = i.customer_id
-      WHERE i.status = 'submitted' AND c.salesperson_id = ${sp} AND i.due_date < ${d} AND ${openInv} > 0
+      WHERE i.status = 'submitted' AND ${coversShop(sp)} AND i.due_date < ${d} AND ${openInv} > 0
       ORDER BY i.due_date LIMIT 6`),
     q(sql`SELECT d.id, d.no, d.date::text, d.status, d.closed, d.total, c.name AS party,
         ${soProgressSql(sql`d.id`)}
@@ -180,7 +181,7 @@ export async function repShops(sp: number) {
       (SELECT coalesce(sum(total), 0) FROM sales_orders WHERE customer_id = c.id AND salesperson_id = ${sp} AND status = 'submitted'
         AND date >= date_trunc('month', ${d}::date)) AS month_booked
     FROM customers c LEFT JOIN territories t ON t.id = c.territory_id
-    WHERE c.salesperson_id = ${sp} ORDER BY c.name`);
+    WHERE ${coversShop(sp)} ORDER BY c.name`);
   return rows.map((r) => ({
     id: Number(r.id),
     name: String(r.name),
@@ -208,7 +209,7 @@ export async function repFormOptions(sp: number, me: { name: string }) {
     q<{ id: number; name: string; credit_limit: string | null; credit_days: number; balance: string }>(
       sql`SELECT c.id, c.name, c.credit_limit, c.credit_days,
             (SELECT coalesce(sum(amount), 0) FROM party_ledger WHERE party_type = 'customer' AND party_id = c.id) AS balance
-          FROM customers c WHERE NOT c.blocked AND c.salesperson_id = ${sp} ORDER BY c.name`,
+          FROM customers c WHERE NOT c.blocked AND ${coversShop(sp)} ORDER BY c.name`,
     ),
   ]);
   return {
@@ -224,7 +225,7 @@ export async function repFormOptions(sp: number, me: { name: string }) {
     suppliers: [] as { id: number; name: string }[],
     warehouses: [] as { id: number; name: string; kind: string }[],
     salespersons: [{ id: sp, name: me.name }],
-    territories: [] as { id: number; name: string }[],
+    territories: [] as { id: number; name: string; parent_id: number | null }[],
     stock: [] as { item_id: number; warehouse_id: number; qty: number }[],
     batches: [] as { id: number; item_id: number; warehouse_id: number; batch_no: string; expiry_date: string | null; qty: number; days_left: number | null }[],
     customerTypes: [] as string[],
@@ -254,7 +255,7 @@ export async function createRepOrder(user: SessionUser, input: unknown): Promise
   const sp = repId(user);
   const v = repOrderInput.parse(input);
 
-  const [shop] = await qa<{ id: number }>(sql`SELECT id FROM customers WHERE id = ${v.customerId} AND salesperson_id = ${sp}`);
+  const [shop] = await qa<{ id: number }>(sql`SELECT c.id FROM customers c WHERE c.id = ${v.customerId} AND ${coversShop(sp)}`);
   if (!shop) throw new DomainError("That shop is not on your list");
 
   // Items must be active; the selling price comes from the item, so a rep cannot change it.

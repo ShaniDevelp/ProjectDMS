@@ -132,7 +132,7 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
       : meta.party === "supplier"
         ? opts.suppliers.map((x) => ({ value: String(x.id), label: x.name }))
         : kind === "stock_adjustment"
-          ? opts.warehouses.map((w) => ({ value: String(w.id), label: `${w.name}${w.kind === "van" ? " (van)" : ""}` }))
+          ? opts.warehouses.map((w) => ({ value: String(w.id), label: w.name }))
           : [];
 
   // ───── sort options (only the ones that make sense for this kind) ─────

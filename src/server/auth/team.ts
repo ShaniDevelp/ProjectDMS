@@ -48,12 +48,28 @@ export async function listTeam(actor: SessionUser): Promise<TeamMember[]> {
   }));
 }
 
-async function checkSalesperson(actor: SessionUser, id: number | null | undefined) {
-  if (!id) return null;
-  // Tenant-scoped read: another distributor's salesperson id simply doesn't exist here.
-  const [row] = await runAsTenant(actor.distributorId, () => db.select({ id: salespersons.id }).from(salespersons).where(eq(salespersons.id, id)));
-  if (!row) throw new DomainError("Unknown salesperson");
-  return row.id;
+const ROLE_WORD: Record<UserRole, string> = { admin: "an administrator", salesperson: "a salesperson", delivery: "a delivery rider" };
+
+/**
+ * Every login belongs to one employee (Setup → Employees) of the same role, and an employee has at most one login.
+ * `syncRole`: editing a login's role may carry its own employee along to the new role.
+ */
+async function checkEmployee(actor: SessionUser, id: number | null | undefined, role: UserRole, opts: { exceptUserId?: number; syncRole?: boolean } = {}) {
+  if (!id) throw new DomainError("Pick the employee this login is for");
+  // Tenant-scoped read: another distributor's employee id simply doesn't exist here.
+  const [emp] = await runAsTenant(actor.distributorId, () =>
+    db.select({ id: salespersons.id, name: salespersons.name, role: salespersons.role, active: salespersons.active }).from(salespersons).where(eq(salespersons.id, id)),
+  );
+  if (!emp) throw new DomainError("Unknown employee");
+  if (emp.role !== role && !opts.syncRole) throw new DomainError(`${emp.name} is not ${ROLE_WORD[role]}. Pick an employee with that role, or change their role in Setup → Employees.`);
+  const [taken] = await authDb
+    .select({ id: users.id, email: users.email })
+    .from(users)
+    .where(and(eq(users.distributorId, actor.distributorId), eq(users.salespersonId, emp.id), opts.exceptUserId ? ne(users.id, opts.exceptUserId) : undefined))
+    .limit(1);
+  if (taken) throw new DomainError(`${emp.name} already has a login (${taken.email}).`);
+  if (emp.role !== role) await runAsTenant(actor.distributorId, () => db.update(salespersons).set({ role }).where(eq(salespersons.id, emp.id)));
+  return emp;
 }
 
 async function targetOf(actor: SessionUser, userId: number) {
@@ -71,21 +87,21 @@ async function otherActiveAdmins(actor: SessionUser, exceptUserId: number) {
 }
 
 export const inviteInput = z.object({
-  name: z.string().trim().min(1, "Name is required").max(120),
+  role: z.enum(USER_ROLES, { error: "Pick a role" }),
+  /** The employee this login is for (Setup → Employees). Their name becomes the login's name. */
+  salespersonId: z.coerce.number({ error: "Pick the employee this login is for" }).int().positive("Pick the employee this login is for"),
   email: emailSchema,
-  role: z.enum(USER_ROLES),
-  salespersonId: z.coerce.number().int().positive().optional().nullable(),
 });
 
 /** Create a login in `invited` state and a one-time link for the person to set their own password. */
 export async function inviteUser(actor: SessionUser, input: unknown) {
   const v = inviteInput.parse(input);
-  const salespersonId = v.role === "salesperson" ? await checkSalesperson(actor, v.salespersonId) : null;
+  const emp = await checkEmployee(actor, v.salespersonId, v.role);
   let user;
   try {
     [user] = await authDb
       .insert(users)
-      .values({ distributorId: actor.distributorId, name: v.name, email: v.email, role: v.role, status: "invited", salespersonId })
+      .values({ distributorId: actor.distributorId, name: emp.name, email: v.email, role: v.role, status: "invited", salespersonId: emp.id })
       .returning();
   } catch (e) {
     const code = (e as { cause?: { code?: string } })?.cause?.code ?? (e as { code?: string })?.code;
@@ -105,9 +121,8 @@ export async function newLink(actor: SessionUser, userId: number) {
 }
 
 export const updateInput = z.object({
-  name: z.string().trim().min(1, "Name is required").max(120),
-  role: z.enum(USER_ROLES),
-  salespersonId: z.coerce.number().int().positive().optional().nullable(),
+  role: z.enum(USER_ROLES, { error: "Pick a role" }),
+  salespersonId: z.coerce.number({ error: "Pick the employee this login is for" }).int().positive("Pick the employee this login is for"),
 });
 
 export async function updateUser(actor: SessionUser, userId: number, input: unknown) {
@@ -117,8 +132,9 @@ export async function updateUser(actor: SessionUser, userId: number, input: unkn
     throw new DomainError("Keep at least one active admin");
   }
   if (u.id === actor.id && v.role !== "admin") throw new DomainError("You can't remove your own admin role");
-  const salespersonId = v.role === "salesperson" ? await checkSalesperson(actor, v.salespersonId) : null;
-  await authDb.update(users).set({ name: v.name, role: v.role, salespersonId }).where(eq(users.id, u.id));
+  // Keeping the same employee while changing the role moves that employee to the new role too.
+  const emp = await checkEmployee(actor, v.salespersonId, v.role, { exceptUserId: u.id, syncRole: v.salespersonId === u.salespersonId });
+  await authDb.update(users).set({ name: emp.name, role: v.role, salespersonId: emp.id }).where(eq(users.id, u.id));
   // Role changed → drop their sessions so the new permissions apply from the next sign-in.
   if (u.role !== v.role) await destroyUserSessions(u.id);
 }

@@ -16,12 +16,15 @@ export function MultiSelect({
   defaultValue = [],
   allLabel,
   className,
+  onChange,
 }: {
   name: string;
   options: MultiOption[];
   defaultValue?: string[];
   allLabel: string;
   className?: string;
+  /** Also told about every change (for forms that keep the value in state). */
+  onChange?: (picked: string[]) => void;
 }) {
   const [picked, setPicked] = useState<string[]>(defaultValue);
   const [open, setOpen] = useState(false);
@@ -45,6 +48,7 @@ export function MultiSelect({
 
   const commit = (next: string[]) => {
     setPicked(next);
+    onChange?.(next);
     if (hidden.current) {
       hidden.current.value = next.join(",");
       hidden.current.dispatchEvent(new Event("change", { bubbles: true }));

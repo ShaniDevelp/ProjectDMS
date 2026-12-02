@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowRightIcon, CheckIcon, CircleAlertIcon, Loader2Icon, MinusIcon, PlusIcon, TriangleAlertIcon, TruckIcon, WarehouseIcon, XIcon } from "lucide-react";
+import { ArrowRightIcon, CheckIcon, CircleAlertIcon, Loader2Icon, MinusIcon, PlusIcon, TriangleAlertIcon, WarehouseIcon, XIcon } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useMemo, useState, useTransition, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
@@ -61,7 +61,7 @@ export function StockAdjustForm({ options, initial }: { options: FormOptions; in
   const reason: Reason | null = mode === "add" ? "opening" : mode === "remove" ? why : null;
 
   const [placeId, setPlaceId] = useState(() =>
-    initial.warehouseId && places.some((p) => String(p.id) === initial.warehouseId) ? initial.warehouseId : places.filter((p) => p.kind !== "van").length === 1 ? String(places.find((p) => p.kind !== "van")!.id) : "",
+    initial.warehouseId && places.some((p) => String(p.id) === initial.warehouseId) ? initial.warehouseId : places.length === 1 ? String(places[0].id) : "",
   );
   const [date, setDate] = useState(localToday);
   const [remarks, setRemarks] = useState("");
@@ -112,7 +112,7 @@ export function StockAdjustForm({ options, initial }: { options: FormOptions; in
   const removedPcs = used.reduce((s, x) => s + Math.max(0, -x.c.change!), 0);
 
   // ───── quick add (item / place) ─────
-  const [quick, setQuick] = useState<null | { kind: "items" | "warehouses"; lineKey?: number; van?: boolean }>(null);
+  const [quick, setQuick] = useState<null | { kind: "items" | "warehouses"; lineKey?: number }>(null);
   const closeQuick = useCallback(() => setQuick(null), []);
   const onQuickSaved = (row: Record<string, unknown>) => {
     if (!quick) return;
@@ -189,7 +189,7 @@ export function StockAdjustForm({ options, initial }: { options: FormOptions; in
   };
 
   const place = places.find((p) => String(p.id) === placeId);
-  const godowns = places.filter((p) => p.kind !== "van");
+  const godowns = places;
   // Removing or counting: show items that are actually here first.
   const sortedItems = useMemo(() => {
     if (mode !== "remove" || !placeId) return items;
@@ -252,7 +252,7 @@ export function StockAdjustForm({ options, initial }: { options: FormOptions; in
       {/* ───── 2. Place ───── */}
       <Step n={2} title="Where is the stock?" done={!!placeId}>
         <div className="space-y-3">
-          <PlaceGroup label="Warehouses" places={godowns} value={placeId} onPick={setPlaceId} onAdd={() => setQuick({ kind: "warehouses", van: false })} />
+          <PlaceGroup label="Warehouses" places={godowns} value={placeId} onPick={setPlaceId} onAdd={() => setQuick({ kind: "warehouses" })} />
           <div className="grid gap-3 border-t pt-3 sm:grid-cols-[180px_1fr]">
             <div>
               <label className="label">Date</label>
@@ -458,15 +458,15 @@ export function StockAdjustForm({ options, initial }: { options: FormOptions; in
 
       <Modal
         open={!!quick}
-        title={quick?.kind === "items" ? "New item" : quick?.van ? "New van" : "New warehouse"}
-        subtitle={quick?.kind === "items" ? "Saved to Setup → Items and selected on this line." : "Saved to Setup → Warehouses & Vans and selected here."}
+        title={quick?.kind === "items" ? "New item" : "New warehouse"}
+        subtitle={quick?.kind === "items" ? "Saved to Setup → Items and selected on this line." : "Saved to Setup → Warehouses and selected here."}
         onClose={closeQuick}
       >
         {quick && (
           <MasterForm
-            key={`${quick.kind}-${quick.van}`}
+            key={quick.kind}
             kind={quick.kind}
-            initial={quick.kind === "warehouses" ? { kind: quick.van ? "van" : "godown" } : null}
+            initial={null}
             editId={null}
             territories={options.territories}
             salespersons={options.salespersons}
@@ -527,7 +527,7 @@ function PlaceGroup({
   onPick: (id: string) => void;
   onAdd: () => void;
 }) {
-  const Icon = label === "Vans" ? TruckIcon : WarehouseIcon;
+  const Icon = WarehouseIcon;
   return (
     <div>
       <div className="mb-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase">{label}</div>
@@ -556,7 +556,7 @@ function PlaceGroup({
           className="inline-flex items-center gap-1.5 rounded-lg border border-dashed px-3 py-2 text-sm text-muted-foreground transition-colors hover:border-sky-400 hover:text-sky-700"
         >
           <PlusIcon className="size-4" aria-hidden />
-          New {label === "Vans" ? "van" : "warehouse"}
+          New warehouse
         </button>
       </div>
     </div>

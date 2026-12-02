@@ -446,11 +446,11 @@ export function DeliveryBoard({ initial }: { initial: AdminDeliveryData }) {
               <option value="">Each invoice&apos;s own warehouse</option>
               {data.warehouses.map((w) => (
                 <option key={w.id} value={w.id}>
-                  {w.name} ({w.kind === "van" ? "van" : "warehouse"})
+                  {w.name}
                 </option>
               ))}
             </select>
-            <span className="mt-1 block text-xs text-muted-foreground">Goods he brings back go here. Pick his van if you loaded it.</span>
+            <span className="mt-1 block text-xs text-muted-foreground">Goods he brings back go here.</span>
           </label>
           {error && <p className="text-sm text-destructive">{error}</p>}
           <div className="flex justify-end gap-2 pt-1">

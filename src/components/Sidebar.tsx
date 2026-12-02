@@ -83,7 +83,7 @@ const NAV: { group: string; links: NavLink[] }[] = [
     group: "Stock",
     links: [
       { href: "/reports/stock", label: "Stock Balance", icon: LayersIcon, hint: "inventory" },
-      { href: "/docs/stock_transfer", label: "Van Loading", icon: TruckIcon, hint: "transfers" },
+      { href: "/docs/stock_transfer", label: "Stock Transfers", icon: TruckIcon, hint: "move stock between warehouses" },
       { href: "/docs/stock_adjustment", label: "Adjustments", icon: SlidersHorizontalIcon },
       { href: "/reports/ledger", label: "Stock Ledger", icon: HistoryIcon, hint: "movements" },
     ],
@@ -101,8 +101,8 @@ const NAV: { group: string; links: NavLink[] }[] = [
       { href: "/masters/customers", label: "Customers", icon: StoreIcon, hint: "shops" },
       { href: "/masters/items", label: "Items", icon: TagIcon, hint: "products" },
       { href: "/masters/suppliers", label: "Suppliers", icon: FactoryIcon },
-      { href: "/masters/warehouses", label: "Warehouses & Vans", icon: WarehouseIcon },
-      { href: "/masters/salespersons", label: "Salespeople", icon: UsersIcon },
+      { href: "/masters/warehouses", label: "Warehouses", icon: WarehouseIcon },
+      { href: "/masters/salespersons", label: "Employees", icon: UsersIcon, hint: "salespeople riders staff" },
       { href: "/masters/territories", label: "Areas", icon: MapPinIcon, hint: "territories" },
       { href: "/team", label: "Team & logins", icon: UserCogIcon, hint: "users staff invite password" },
     ],
@@ -115,7 +115,7 @@ const NEW_MENU: NavLink[] = [
   { href: "/docs/purchase_order/new", label: "Purchase order", icon: ShoppingCartIcon },
   { href: "/docs/grn/new", label: "Receive goods (GRN)", icon: PackageIcon },
   { href: "/docs/supplier_payment/new", label: "Pay supplier", icon: WalletIcon },
-  { href: "/docs/stock_transfer/new", label: "Load van", icon: TruckIcon },
+  { href: "/docs/stock_transfer/new", label: "Stock transfer", icon: TruckIcon },
   { href: "/docs/stock_adjustment/new", label: "Adjust stock", icon: SlidersHorizontalIcon },
 ];
 

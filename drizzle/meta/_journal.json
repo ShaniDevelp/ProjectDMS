@@ -78,6 +78,13 @@
       "when": 1795627040729,
       "tag": "0010_supplier_lead_days",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796235744134,
+      "tag": "0011_employees_areas",
+      "breakpoints": true
     }
   ]
 }

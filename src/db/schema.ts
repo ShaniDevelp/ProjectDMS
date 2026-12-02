@@ -165,7 +165,8 @@ export const warehouses = pgTable("warehouses", {
   distributorId: tenantId(),
   id: serial("id").primaryKey(),
   name: text("name").notNull(),
-  kind: text("kind", { enum: ["godown", "van"] }).notNull().default("godown"),
+  /** Always "godown" now (vans were removed; old vans became warehouses). Kept for old rows / reports. */
+  kind: text("kind", { enum: ["godown"] }).notNull().default("godown"),
   active: boolean("active").notNull().default(true),
 }, (t) => [uniqueIndex("warehouses_dist_name_uq").on(t.distributorId, t.name)]);
 
@@ -180,6 +181,7 @@ export const suppliers = pgTable("suppliers", {
   createdAt: createdAt(),
 }, (t) => [uniqueIndex("suppliers_dist_name_uq").on(t.distributorId, t.name)]);
 
+/** Areas, two levels: a City (parent_id null) and its Sub-areas (parent_id = the city). */
 export const territories = pgTable("territories", {
   distributorId: tenantId(),
   id: serial("id").primaryKey(),
@@ -187,13 +189,29 @@ export const territories = pgTable("territories", {
   parentId: integer("parent_id"),
 }, (t) => [uniqueIndex("territories_dist_name_uq").on(t.distributorId, t.name)]);
 
+/**
+ * Employees (shown as "Employees"; the table keeps its old name because every sales document points at it).
+ * `role` matches the login roles: a Team login is always created for one employee of the same role.
+ */
 export const salespersons = pgTable("salespersons", {
   distributorId: tenantId(),
   id: serial("id").primaryKey(),
   name: text("name").notNull(),
   phone: text("phone"),
+  role: text("role", { enum: USER_ROLES }).notNull().default("salesperson"),
   active: boolean("active").notNull().default(true),
 }, (t) => [uniqueIndex("salespersons_dist_name_uq").on(t.distributorId, t.name)]);
+
+/** Areas a salesperson covers. A city covers all its sub-areas. A shop belongs to whoever covers its area. */
+export const salespersonTerritories = pgTable(
+  "salesperson_territories",
+  {
+    distributorId: tenantId(),
+    salespersonId: integer("salesperson_id").notNull().references(() => salespersons.id, { onDelete: "cascade" }),
+    territoryId: integer("territory_id").notNull().references(() => territories.id, { onDelete: "cascade" }),
+  },
+  (t) => [primaryKey({ columns: [t.salespersonId, t.territoryId] }), index("salesperson_territories_territory_idx").on(t.territoryId)],
+);
 
 export const customers = pgTable("customers", {
   distributorId: tenantId(),
@@ -205,6 +223,7 @@ export const customers = pgTable("customers", {
   phone: text("phone"),
   address: text("address"),
   territoryId: integer("territory_id").references(() => territories.id),
+  /** Legacy direct link (no longer edited). Only used for shops without an area; otherwise the area decides. */
   salespersonId: integer("salesperson_id").references(() => salespersons.id),
   /** null = unlimited, 0 = cash only. */
   creditLimit: money("credit_limit"),

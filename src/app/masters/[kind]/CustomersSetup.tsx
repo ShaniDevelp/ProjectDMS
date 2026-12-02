@@ -1,5 +1,6 @@
 import { PlusIcon } from "lucide-react";
 import Link from "next/link";
+import { AutoFilterForm } from "@/components/AutoFilterForm";
 import { DialogLink } from "@/components/DialogLink";
 import { MasterDialogHost } from "@/components/MasterDialogHost";
 import { MasterRowActions } from "@/components/MasterRowDelete";
@@ -94,8 +95,9 @@ export async function CustomersSetup({ sp }: { sp: SP }) {
         [r.name, r.owner_name, r.address, r.phone].some((v) => s(v).toLowerCase().includes(needle)) ||
         (digits.length >= 3 && s(r.phone).replace(/\D/g, "").includes(digits))) &&
       (!type || s(r.customer_type).toLowerCase() === type.toLowerCase()) &&
-      (!area || (area === "none" ? !r.territory_id : s(r.territory_id) === area)) &&
-      (!rep || (rep === "none" ? !r.salesperson_id : s(r.salesperson_id) === rep)),
+      // A city also matches the shops in its sub-areas.
+      (!area || (area === "none" ? !r.territory_id : s(r.territory_id) === area || s(r.territory_parent_id) === area)) &&
+      (!rep || (rep === "none" ? !(r.rep_ids as number[] | null)?.length : ((r.rep_ids as number[] | null) ?? []).map(String).includes(rep))),
   );
   const filtered = show ? base.filter((r) => matchShow(r, show)) : base;
   const sorted = [...filtered].sort((a, b) => {
@@ -179,7 +181,7 @@ export async function CustomersSetup({ sp }: { sp: SP }) {
 
       <Card>
         {/* ───── Search + filters ───── */}
-        <form method="get" action={BASE} className={`${FILTER_BAR} 2xl:grid-cols-[minmax(220px,2fr)_repeat(4,minmax(130px,1fr))_auto]`}>
+        <AutoFilterForm action={BASE} className={`${FILTER_BAR} 2xl:grid-cols-[minmax(220px,2fr)_repeat(4,minmax(130px,1fr))_auto]`}>
           {show && <input type="hidden" name="show" value={show} />}
           <SearchField defaultValue={q} placeholder="Shop, owner, phone or address…" />
           <FilterField label="Type">
@@ -193,23 +195,26 @@ export async function CustomersSetup({ sp }: { sp: SP }) {
           <FilterField label="Area">
             <select name="area" defaultValue={area} className="input">
               <option value="">All areas</option>
-              {opts.territories.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}
-                </option>
-              ))}
+              {opts.territories
+                .filter((t) => !t.parent_id)
+                .flatMap((c) => [c, ...opts.territories.filter((t) => t.parent_id === c.id)])
+                .map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.parent_id ? `\u00a0\u00a0\u00a0${t.name}` : `${t.name} (whole city)`}
+                  </option>
+                ))}
               <option value="none">— No area —</option>
             </select>
           </FilterField>
           <FilterField label="Salesperson">
             <select name="rep" defaultValue={rep} className="input">
-              <option value="">All salespersons</option>
+              <option value="">All salespeople</option>
               {opts.salespersons.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
                 </option>
               ))}
-              <option value="none">— Not assigned —</option>
+              <option value="none">— Nobody covers it —</option>
             </select>
           </FilterField>
           <FilterField label="Sort by">
@@ -222,7 +227,7 @@ export async function CustomersSetup({ sp }: { sp: SP }) {
             </select>
           </FilterField>
           <FilterButtons clearHref={anyFilter ? BASE : null} />
-        </form>
+        </AutoFilterForm>
 
         {/* Status chips: quick one-click filters */}
         <Chips
@@ -290,8 +295,17 @@ export async function CustomersSetup({ sp }: { sp: SP }) {
                       </td>
                       <td>{r.customer_type ? <Badge label={s(r.customer_type)} tone="gray" /> : <span className="text-muted-foreground/50">—</span>}</td>
                       <td className="whitespace-nowrap">
-                        <div>{s(r.territory) || <span className="text-muted-foreground/50">No area</span>}</div>
-                        <div className="text-xs text-muted-foreground">{s(r.salesperson) || "Not assigned"}</div>
+                        <div>
+                          {r.territory ? (
+                            <>
+                              {s(r.territory)}
+                              {Boolean(r.city) && <span className="text-xs text-muted-foreground"> · {s(r.city)}</span>}
+                            </>
+                          ) : (
+                            <span className="text-muted-foreground/50">No area</span>
+                          )}
+                        </div>
+                        <div className="text-xs text-muted-foreground">{s(r.salesperson) || "No salesperson covers it"}</div>
                       </td>
                       <td className="num whitespace-nowrap">
                         {lim === null ? (

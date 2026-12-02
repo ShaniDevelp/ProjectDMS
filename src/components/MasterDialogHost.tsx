@@ -33,6 +33,9 @@ export function MasterDialogHost({
   const rest = new URLSearchParams(sp.toString());
   rest.delete("edit");
   rest.delete("new");
+  rest.delete("subOf");
+  // "Add a sub-area" from a city row: start as a sub-area of that city.
+  const city = form.kind === "territories" && !editing ? sp.get("subOf") : null;
   const closeHref = rest.size ? `${pathname}?${rest}` : pathname;
   const close = () => closeDialog(closeHref);
 
@@ -47,7 +50,7 @@ export function MasterDialogHost({
         key={editing ? `edit-${editId}` : "new"}
         {...form}
         editId={editing ? editId : null}
-        initial={editing ?? null}
+        initial={editing ?? (city ? { parentId: city } : null)}
         dialog
         returnHref={closeHref}
         onCancel={close}

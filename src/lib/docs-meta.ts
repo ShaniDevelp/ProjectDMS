@@ -23,7 +23,7 @@ export const DOC_META: Record<DocKind, { title: string; plural: string; party: "
   grn: { title: "Goods Receipt", plural: "Goods Receipts", party: "supplier", blurb: "What actually arrived at the godown." },
   purchase_bill: { title: "Purchase Bill", plural: "Purchase Bills", party: "supplier", blurb: "The supplier's invoice: what you owe them." },
   supplier_payment: { title: "Supplier Payment", plural: "Supplier Payments", party: "supplier", blurb: "Money paid to a supplier." },
-  stock_transfer: { title: "Stock Transfer", plural: "Stock Transfers", party: null, blurb: "Move stock between godown and vans." },
+  stock_transfer: { title: "Stock Transfer", plural: "Stock Transfers", party: null, blurb: "Move stock from one warehouse to another." },
   stock_adjustment: { title: "Stock Adjustment", plural: "Stock Adjustments", party: null, blurb: "Physical count, damage, expiry, opening stock." },
 };
 
@@ -84,8 +84,8 @@ export const MASTER_TITLES: Record<MasterKind, string> = {
   customers: "Customers (Shops)",
   items: "Items",
   suppliers: "Suppliers",
-  warehouses: "Warehouses & Vans",
-  salespersons: "Salespeople",
+  warehouses: "Warehouses",
+  salespersons: "Employees",
   territories: "Territories / Areas",
 };
 

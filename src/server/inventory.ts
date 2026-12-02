@@ -20,7 +20,7 @@ async function hasBatch(tx: Tx, itemId: number) {
   return it.hasBatch;
 }
 
-// ───────────────────────── Stock Transfer (godown → van, etc.) ─────────────────────────
+// ───────────────────────── Stock Transfer (warehouse → warehouse) ─────────────────────────
 
 export const transferInput = z.object({
   fromWarehouseId: z.coerce.number().int().positive(),

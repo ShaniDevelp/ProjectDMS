@@ -15,6 +15,7 @@ import {
   UserPlusIcon,
   UserRoundIcon,
 } from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, useTransition, type FormEvent } from "react";
 import { inviteUserAction, newLinkAction, revokeInviteAction, setActiveAction, updateUserAction, type TeamResult } from "@/app/team-actions";
@@ -46,7 +47,8 @@ export type Member = {
   linkExpiresAt: string | null;
   createdAt: string;
 };
-type Person = { id: number; name: string };
+/** An employee (Setup → Employees). `userId` = the login already made for them, if any. */
+type Person = { id: number; name: string; role: Role; active: boolean; userId: number | null };
 type Link = { url: string; kind: "invite" | "reset"; name: string; expiresAt: string };
 type Ok = Extract<TeamResult, { ok: true }>;
 
@@ -304,6 +306,12 @@ export function TeamManager({ meId, members, salespeople }: { meId: number; memb
   );
 }
 
+const ROLE_HINT: Record<Role, string> = {
+  admin: "Full access to everything",
+  salesperson: "Books orders for the shops in their areas",
+  delivery: "Delivers orders and collects cash",
+};
+
 function UserForm({
   state,
   salespeople,
@@ -318,19 +326,32 @@ function UserForm({
   onSaved: (r: Ok) => void;
 }) {
   const edit = state?.edit;
-  const [name, setName] = useState(edit?.name ?? "");
+  const [role, setRole] = useState<Role | "">(edit?.role ?? "");
+  const [employeeId, setEmployeeId] = useState(edit?.salespersonId ? String(edit.salespersonId) : "");
   const [email, setEmail] = useState(edit?.email ?? "");
-  const [role, setRole] = useState<Role>(edit?.role ?? "salesperson");
-  const [salespersonId, setSalespersonId] = useState(edit?.salespersonId ? String(edit.salespersonId) : "");
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
+
+  // Employees of the picked role without a login yet (editing: their own employee always stays in the list).
+  const choices = role
+    ? salespeople.filter((p) => (p.role === role && p.userId === null) || (edit && p.id === edit.salespersonId))
+    : [];
+  const picked = salespeople.find((p) => String(p.id) === employeeId);
+  const pickRole = (r: Role) => {
+    setRole(r);
+    // Keep the employee only if it still fits the new role.
+    if (picked && !(picked.role === r || (edit && picked.id === edit.salespersonId))) setEmployeeId("");
+  };
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (!role) return setError("Pick a role first.");
+    if (!employeeId) return setError("Pick the employee this login is for.");
     start(async () => {
-      const sp = role === "salesperson" && salespersonId ? Number(salespersonId) : null;
-      const r = edit ? await updateUserAction(edit.id, { name, role, salespersonId: sp }) : await inviteUserAction({ name, email, role, salespersonId: sp });
+      const salespersonId = Number(employeeId);
+      const r = edit ? await updateUserAction(edit.id, { role, salespersonId }) : await inviteUserAction({ role, salespersonId, email });
+      const name = picked?.name ?? "Login";
       if (r.ok) {
         if (!edit) toast.success(`${name} added`, { description: "Share the one-time link so they can set a password." });
         else if (edit.role !== role) toast.success(`${name} is now ${ROLE_LABEL[role].toLowerCase()}`);
@@ -344,39 +365,79 @@ function UserForm({
   };
 
   return (
-    <Modal open={!!state} onClose={onClose} title={edit ? `Edit ${edit.name}` : "Add user"} subtitle={edit ? edit.email : "They get a one-time link to set their own password."}>
-      <form onSubmit={submit} className="space-y-4">
+    <Modal open={!!state} onClose={onClose} title={edit ? `Edit ${edit.name}` : "Add login"} subtitle={edit ? edit.email : "Pick the role, then the employee. They get a one-time link to set their own password."}>
+      <form onSubmit={submit} className="space-y-5">
         <FormAlert>{error}</FormAlert>
-        <div>
-          <label htmlFor="u-name" className="label">Full name</label>
-          <input id="u-name" className="input" required value={name} onChange={(e) => setName(e.target.value)} />
+
+        {/* 1. Role */}
+        <fieldset disabled={isSelf}>
+          <legend className="label">
+            <span className="mr-1.5 inline-flex size-5 items-center justify-center rounded-full bg-slate-900 text-[11px] font-semibold text-white">1</span>
+            Role
+          </legend>
+          <div role="radiogroup" aria-label="Role" className="grid gap-2 sm:grid-cols-3">
+            {ROLES.map((x) => {
+              const on = role === x;
+              return (
+                <button
+                  key={x}
+                  type="button"
+                  role="radio"
+                  aria-checked={on}
+                  onClick={() => pickRole(x)}
+                  className={cn(
+                    "rounded-xl border px-3 py-2.5 text-left transition-all duration-150 disabled:cursor-not-allowed disabled:opacity-60",
+                    on ? "border-sky-500 bg-sky-50 ring-2 ring-sky-500/20" : "bg-card hover:border-sky-300 hover:bg-muted/40",
+                  )}
+                >
+                  <div className={cn("text-sm font-semibold", on ? "text-sky-800" : "text-foreground")}>{ROLE_LABEL[x]}</div>
+                  <div className="mt-0.5 text-[11px] leading-snug text-muted-foreground">{ROLE_HINT[x]}</div>
+                </button>
+              );
+            })}
+          </div>
+          {isSelf && <p className="mt-1.5 text-xs text-muted-foreground">You can&apos;t change your own role.</p>}
+        </fieldset>
+
+        {/* 2. Employee of that role */}
+        <div className={cn("transition-opacity duration-200", !role && "pointer-events-none opacity-50")}>
+          <label htmlFor="u-emp" className="label">
+            <span className="mr-1.5 inline-flex size-5 items-center justify-center rounded-full bg-slate-900 text-[11px] font-semibold text-white">2</span>
+            Employee
+          </label>
+          <select id="u-emp" className="input" value={employeeId} disabled={!role} onChange={(e) => setEmployeeId(e.target.value)}>
+            <option value="">{role ? (choices.length ? `Pick ${ROLE_LABEL[role].toLowerCase()}…` : "No one available") : "Pick a role first"}</option>
+            {choices.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+                {p.active ? "" : " (inactive)"}
+              </option>
+            ))}
+          </select>
+          {role && choices.length === 0 && (
+            <p className="mt-1.5 text-xs text-amber-700 animate-in fade-in-0">
+              Every {ROLE_LABEL[role].toLowerCase()} already has a login, or none is set up yet.{" "}
+              <Link className="font-medium text-sky-700 underline-offset-4 hover:underline" href="/masters/salespersons?new=1">
+                Add an employee
+              </Link>
+            </p>
+          )}
+          {edit && picked && picked.role !== role && (
+            <p className="mt-1.5 text-xs text-muted-foreground">{picked.name}&apos;s role in Employees changes to {ROLE_LABEL[role as Role].toLowerCase()} too.</p>
+          )}
         </div>
+
+        {/* 3. Email */}
         {!edit && (
-          <div>
-            <label htmlFor="u-email" className="label">Email (their login)</label>
+          <div className={cn("transition-opacity duration-200", !employeeId && "opacity-50")}>
+            <label htmlFor="u-email" className="label">
+              <span className="mr-1.5 inline-flex size-5 items-center justify-center rounded-full bg-slate-900 text-[11px] font-semibold text-white">3</span>
+              Email (their login)
+            </label>
             <input id="u-email" type="email" className="input" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@business.com" />
           </div>
         )}
-        <div>
-          <label htmlFor="u-role" className="label">Role</label>
-          <select id="u-role" className="input" value={role} disabled={isSelf} onChange={(e) => setRole(e.target.value as Role)}>
-            {ROLES.map((r) => (
-              <option key={r} value={r}>{ROLE_LABEL[r]}</option>
-            ))}
-          </select>
-          {role !== "admin" && <p className="mt-1.5 text-xs text-muted-foreground">Their screens are being built. They can sign in now but will see a “not available yet” page.</p>}
-        </div>
-        {role === "salesperson" && (
-          <div className="animate-in fade-in-0 slide-in-from-top-1 duration-200">
-            <label htmlFor="u-sp" className="label">Linked salesperson record (optional)</label>
-            <select id="u-sp" className="input" value={salespersonId} onChange={(e) => setSalespersonId(e.target.value)}>
-              <option value="">Not linked</option>
-              {salespeople.map((s) => (
-                <option key={s.id} value={s.id}>{s.name}</option>
-              ))}
-            </select>
-          </div>
-        )}
+
         <div className="flex flex-col-reverse gap-2 pt-2 sm:flex-row sm:justify-end">
           <button type="button" className="btn" onClick={onClose}>Cancel</button>
           <PendingButton pending={pending} pendingLabel="Saving…">{edit ? "Save" : "Create & get link"}</PendingButton>

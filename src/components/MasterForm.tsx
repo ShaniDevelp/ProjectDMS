@@ -9,34 +9,32 @@ import { Checkbox } from "@/components/ui/checkbox";
 import type { MasterKind } from "@/lib/docs-meta";
 import { toast } from "@/lib/toast";
 import { forgetDialog } from "./DialogLink";
+import { MultiSelect } from "./MultiSelect";
 import { flashHref } from "./Flash";
 import { FormAlert, PendingButton } from "./FormBits";
 
 type Opt = { id: number; name: string };
-type FieldDef =
-  | {
-      k: string;
-      label: string;
-      type: "text" | "number";
-      required?: boolean;
-      hint?: string;
-    }
-  | { k: string; label: string; type: "bool"; hint?: string }
-  | {
-      k: string;
-      label: string;
-      type: "suggest";
-      placeholder: string;
-      suggestions: string[];
-      required?: boolean;
-      hint?: string;
-    }
-  | {
-      k: string;
-      label: string;
-      type: "select";
-      options: { value: string; label: string }[];
-    };
+/** An area: a city (parent_id null) or a sub-area inside one. */
+type AreaOpt = { id: number; name: string; parent_id?: number | null };
+type Vals = Record<string, unknown>;
+/** `when`: only shown (and only required) while it returns true. */
+type Base = { k: string; label: string; hint?: string; when?: (v: Vals) => boolean };
+type FieldDef = Base &
+  (
+    | { type: "text" | "number"; required?: boolean; placeholder?: string }
+    | { type: "bool" }
+    | { type: "suggest"; placeholder: string; suggestions: string[]; required?: boolean }
+    | { type: "select"; options: { value: string; label: string }[]; required?: boolean }
+    /** One of a few cards (e.g. City / Sub-area, or a role). */
+    | { type: "choice"; options: { value: string; label: string; hint?: string }[]; required?: boolean }
+    /** City first, then (if it has any) one of its sub-areas. Saves one territory id. */
+    | { type: "area" }
+    /** Several areas (cities and sub-areas). Saves a list of territory ids. */
+    | { type: "areas" }
+  );
+
+const WIDE: FieldDef["type"][] = ["bool", "suggest", "choice", "area", "areas"];
+const isEmpty = (x: unknown) => (Array.isArray(x) ? x.length === 0 : !String(x ?? "").trim());
 
 /** Common customer types, offered as suggestions. Users can type any other type. */
 export const CUSTOMER_TYPE_SUGGESTIONS = [
@@ -55,12 +53,9 @@ export const CUSTOMER_TYPE_SUGGESTIONS = [
 
 function fields(
   kind: MasterKind,
-  o: { territories: Opt[]; salespersons: Opt[]; customerTypes: string[] },
+  o: { territories: AreaOpt[]; customerTypes: string[] },
 ): FieldDef[] {
-  const opt = (xs: Opt[]) => [
-    { value: "", label: "—" },
-    ...xs.map((x) => ({ value: String(x.id), label: x.name })),
-  ];
+  const cities = o.territories.filter((t) => !t.parent_id);
   switch (kind) {
     case "items":
       return [
@@ -118,15 +113,9 @@ function fields(
         { k: "address", label: "Address", type: "text", required: true },
         {
           k: "territoryId",
-          label: "Territory",
-          type: "select",
-          options: opt(o.territories),
-        },
-        {
-          k: "salespersonId",
-          label: "Salesperson",
-          type: "select",
-          options: opt(o.salespersons),
+          label: "Area",
+          type: "area",
+          hint: "Pick the city, then the sub-area if it has any. The salesperson covering that area gets this shop.",
         },
         {
           k: "creditLimit",
@@ -158,32 +147,55 @@ function fields(
     case "warehouses":
       return [
         { k: "name", label: "Name", type: "text", required: true },
-        {
-          k: "kind",
-          label: "Type",
-          type: "select",
-          options: [
-            { value: "godown", label: "Warehouse (godown)" },
-            { value: "van", label: "Van" },
-          ],
-        },
         { k: "active", label: "Active", type: "bool" },
       ];
     case "salespersons":
       return [
         { k: "name", label: "Name", type: "text", required: true },
         { k: "phone", label: "Phone", type: "text" },
+        {
+          k: "role",
+          label: "Role",
+          type: "choice",
+          required: true,
+          options: [
+            { value: "admin", label: "Administrator", hint: "Runs the business, full access" },
+            { value: "salesperson", label: "Salesperson", hint: "Books orders for shops in their areas" },
+            { value: "delivery", label: "Delivery rider", hint: "Delivers orders, collects cash" },
+          ],
+        },
+        {
+          k: "territoryIds",
+          label: "Areas they cover",
+          type: "areas",
+          hint: "Shops in these areas are theirs. Picking a city covers all its sub-areas.",
+          when: (v) => v.role === "salesperson",
+        },
         { k: "active", label: "Active", type: "bool" },
       ];
     case "territories":
       return [
-        { k: "name", label: "Name", type: "text", required: true },
+        {
+          k: "level",
+          label: "What are you adding?",
+          type: "choice",
+          required: true,
+          options: [
+            { value: "city", label: "City", hint: "A main city, e.g. Lahore" },
+            { value: "area", label: "Sub-area", hint: "A part of a city, e.g. Gulberg" },
+          ],
+        },
         {
           k: "parentId",
-          label: "Part of",
+          label: "In which city?",
           type: "select",
-          options: opt(o.territories),
+          required: true,
+          when: (v) => v.level === "area",
+          options: [{ value: "", label: cities.length ? "Pick a city…" : "Add a city first" }, ...cities.map((c) => ({ value: String(c.id), label: c.name }))],
+          hint: cities.length ? undefined : "Sub-areas can only be added inside a city. Add the city first.",
         },
+        { k: "name", label: "Name", type: "text", required: true, placeholder: "e.g. Lahore", when: (v) => v.level !== "area" },
+        { k: "name", label: "Sub-area name", type: "text", required: true, placeholder: "e.g. Gulberg", when: (v) => v.level === "area" },
       ];
   }
 }
@@ -194,7 +206,7 @@ const SAVED_LABEL: Record<MasterKind, string> = {
   items: "Item",
   suppliers: "Supplier",
   warehouses: "Warehouse",
-  salespersons: "Salesperson",
+  salespersons: "Employee",
   territories: "Area",
 };
 
@@ -202,8 +214,8 @@ const DEFAULTS: Record<string, unknown> = {
   active: true,
   pcsPerCarton: 1,
   leadDays: 3,
-  kind: "godown",
   creditDays: 0,
+  level: "city",
 };
 
 export function MasterForm({
@@ -211,7 +223,6 @@ export function MasterForm({
   initial,
   editId,
   territories,
-  salespersons,
   customerTypes = [],
   onSaved,
   onCancel,
@@ -221,8 +232,9 @@ export function MasterForm({
   kind: MasterKind;
   initial: Record<string, unknown> | null;
   editId: number | null;
-  territories: Opt[];
-  salespersons: Opt[];
+  territories: AreaOpt[];
+  /** Kept for callers; employee pickers are not part of these forms any more. */
+  salespersons?: Opt[];
   /** Customer types already used, suggested first. */
   customerTypes?: string[];
   /** Popup mode: called with the saved row instead of navigating to the master list. */
@@ -236,14 +248,20 @@ export function MasterForm({
   const popup = Boolean(onSaved);
   const grid = popup || dialog;
   const router = useRouter();
-  const defs = fields(kind, { territories, salespersons, customerTypes });
-  const [v, setV] = useState<Record<string, unknown>>(() => {
-    const base: Record<string, unknown> = {};
-    for (const f of defs)
-      base[f.k] =
-        initial?.[f.k] ?? DEFAULTS[f.k] ?? (f.type === "bool" ? false : "");
+  const allDefs = fields(kind, { territories, customerTypes });
+  const [v, setV] = useState<Vals>(() => {
+    const base: Vals = {};
+    for (const f of allDefs) {
+      const x = initial?.[f.k];
+      if (f.type === "areas") base[f.k] = Array.isArray(x) ? x.map(String) : [];
+      else base[f.k] = x ?? DEFAULTS[f.k] ?? (f.type === "bool" ? false : "");
+    }
+    // Editing an area: it is a sub-area when it has a city above it.
+    if (kind === "territories" && initial) base.level = initial.parentId ? "area" : "city";
     return base;
   });
+  /** Fields showing right now (some depend on others, e.g. sub-area → city). */
+  const defs = allDefs.filter((f) => !f.when || f.when(v));
   const [error, setError] = useState<string | null>(null);
   const [missing, setMissing] = useState<Set<string>>(new Set());
   const [pending, start] = useTransition();
@@ -256,9 +274,7 @@ export function MasterForm({
 
   const submit = () => {
     // Check required fields here first so every missing one is highlighted at once.
-    const empty = defs.filter(
-      (f) => isRequired(f) && !String(v[f.k] ?? "").trim(),
-    );
+    const empty = defs.filter((f) => isRequired(f) && isEmpty(v[f.k]));
     if (empty.length) {
       setMissing(new Set(empty.map((f) => f.k)));
       const msg = `Please fill in: ${empty.map((f) => f.label).join(", ")}.`;
@@ -291,9 +307,9 @@ export function MasterForm({
       if (!editId)
         setV(() =>
           Object.fromEntries(
-            defs.map((f) => [
+            allDefs.map((f) => [
               f.k,
-              DEFAULTS[f.k] ?? (f.type === "bool" ? false : ""),
+              DEFAULTS[f.k] ?? (f.type === "bool" ? false : f.type === "areas" ? [] : ""),
             ]),
           ),
         );
@@ -310,9 +326,9 @@ export function MasterForm({
       }}
     >
       {defs.map((f) => (
-        <Fragment key={f.k}>
+        <Fragment key={`${f.k}-${f.label}`}>
           <div
-            className={grid && (f.type === "bool" || f.type === "suggest" || f.k === "address") ? "sm:col-span-2" : undefined}
+            className={`${grid && (WIDE.includes(f.type) || f.k === "address") ? "sm:col-span-2" : ""} ${f.when ? "duration-200 animate-in fade-in-0 slide-in-from-top-1" : ""}`}
           >
             {f.type === "bool" ? (
               // Only the box toggles; the text is a plain caption (still announced via aria-labelledby).
@@ -360,7 +376,47 @@ export function MasterForm({
                   {f.label}
                   {isRequired(f) && <span className="text-destructive"> *</span>}
                 </label>
-                {f.type === "suggest" ? (
+                {f.type === "choice" ? (
+                  <div role="radiogroup" aria-label={f.label} className={`grid gap-2 ${f.options.length === 3 ? "sm:grid-cols-3" : "grid-cols-2"}`}>
+                    {f.options.map((o) => {
+                      const on = String(v[f.k] ?? "") === o.value;
+                      return (
+                        <button
+                          key={o.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={on}
+                          onClick={() => update(f.k, o.value)}
+                          className={`rounded-xl border px-3 py-2.5 text-left transition-all duration-150 ${
+                            on
+                              ? "border-sky-500 bg-sky-50 ring-2 ring-sky-500/20"
+                              : missing.has(f.k)
+                                ? "border-red-300 bg-red-50/40"
+                                : "bg-card hover:border-sky-300 hover:bg-muted/40"
+                          }`}
+                        >
+                          <div className={`flex items-center gap-1.5 text-sm font-semibold ${on ? "text-sky-800" : "text-foreground"}`}>
+                            <span className={`flex size-4 items-center justify-center rounded-full border ${on ? "border-sky-600 bg-sky-600 text-white" : "border-input"}`}>
+                              {on && <CheckIcon className="size-3" aria-hidden />}
+                            </span>
+                            {o.label}
+                          </div>
+                          {o.hint && <div className="mt-0.5 pl-5.5 text-[11px] leading-snug text-muted-foreground">{o.hint}</div>}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : f.type === "area" ? (
+                  <AreaPicker territories={territories} value={String(v[f.k] ?? "")} onChange={(x) => update(f.k, x)} />
+                ) : f.type === "areas" ? (
+                  <MultiSelect
+                    name={f.k}
+                    options={areaOptions(territories)}
+                    defaultValue={(v[f.k] as string[]) ?? []}
+                    allLabel={territories.length ? "No areas yet — pick some" : "Add areas in Setup → Areas first"}
+                    onChange={(x) => update(f.k, x)}
+                  />
+                ) : f.type === "suggest" ? (
                   <>
                     <input
                       className={`input ${missing.has(f.k) ? "border-red-400 bg-red-50/40" : ""}`}
@@ -403,7 +459,8 @@ export function MasterForm({
                   </>
                 ) : f.type === "select" ? (
                   <select
-                    className="input"
+                    className={`input ${missing.has(f.k) ? "border-red-400 bg-red-50/40" : ""}`}
+                    aria-invalid={missing.has(f.k) || undefined}
                     value={String(v[f.k] ?? "")}
                     onChange={(e) => update(f.k, e.target.value)}
                   >
@@ -418,6 +475,7 @@ export function MasterForm({
                     className={`input ${missing.has(f.k) ? "border-red-400 bg-red-50/40" : ""} ${f.type === "number" ? "tabular-nums" : ""}`}
                     aria-invalid={missing.has(f.k) || undefined}
                     inputMode={f.type === "number" ? "decimal" : undefined}
+                    placeholder={f.placeholder}
                     value={String(v[f.k] ?? "")}
                     onChange={(e) => update(f.k, e.target.value)}
                   />
@@ -563,6 +621,57 @@ function MarginBox({
         Type a % to fill the selling rate, or change the selling rate to see the
         %.
       </div>
+    </div>
+  );
+}
+
+/** Areas for a multi-select: each city, then its sub-areas as "City › Sub-area". */
+function areaOptions(territories: AreaOpt[]) {
+  const cities = territories.filter((t) => !t.parent_id).sort((a, b) => a.name.localeCompare(b.name));
+  return cities.flatMap((c) => [
+    { value: String(c.id), label: `${c.name} (whole city)` },
+    ...territories
+      .filter((t) => t.parent_id === c.id)
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((t) => ({ value: String(t.id), label: `${c.name} › ${t.name}` })),
+  ]);
+}
+
+/**
+ * Two-step area picker: the city first, then (only if that city has sub-areas) one of them.
+ * The saved value is the sub-area when one is picked, otherwise the city.
+ */
+function AreaPicker({ territories, value, onChange }: { territories: AreaOpt[]; value: string; onChange: (id: string) => void }) {
+  const byId = new Map(territories.map((t) => [String(t.id), t]));
+  const cur = byId.get(value);
+  const cityId = cur ? String(cur.parent_id ?? cur.id) : "";
+  const subId = cur?.parent_id ? value : "";
+  const cities = territories.filter((t) => !t.parent_id).sort((a, b) => a.name.localeCompare(b.name));
+  const subs = cityId ? territories.filter((t) => String(t.parent_id) === cityId).sort((a, b) => a.name.localeCompare(b.name)) : [];
+  return (
+    <div className="grid gap-2 sm:grid-cols-2">
+      <select className="input" aria-label="City" value={cityId} onChange={(e) => onChange(e.target.value)}>
+        <option value="">{cities.length ? "Pick a city…" : "No cities yet"}</option>
+        {cities.map((c) => (
+          <option key={c.id} value={c.id}>
+            {c.name}
+          </option>
+        ))}
+      </select>
+      {subs.length > 0 ? (
+        <select className="input duration-200 animate-in fade-in-0 slide-in-from-left-1" aria-label="Sub-area" value={subId} onChange={(e) => onChange(e.target.value || cityId)}>
+          <option value="">Whole city (no sub-area)</option>
+          {subs.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.name}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <div className="flex items-center rounded-lg border border-dashed px-3 text-xs text-muted-foreground">
+          {cityId ? "This city has no sub-areas" : "Sub-area: pick a city first"}
+        </div>
+      )}
     </div>
   );
 }

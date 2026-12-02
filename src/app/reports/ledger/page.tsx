@@ -100,7 +100,6 @@ export default async function LedgerPage({ searchParams }: PageProps<"/reports/l
             {opts.warehouses.map((w) => (
               <option key={w.id} value={w.id}>
                 {w.name}
-                {w.kind === "van" ? " (van)" : ""}
               </option>
             ))}
           </select>
@@ -237,7 +236,6 @@ export default async function LedgerPage({ searchParams }: PageProps<"/reports/l
                     )}
                     <td className="whitespace-nowrap">
                       {s(r.warehouse)}
-                      {r.place_kind === "van" && <span className="ml-1 text-xs text-muted-foreground">(van)</span>}
                       {item && r.batch_no ? <div className="text-xs text-muted-foreground">batch {s(r.batch_no)}</div> : null}
                     </td>
                     <td className={`num whitespace-nowrap font-medium ${rev ? "" : q < 0 ? "text-red-700" : "text-emerald-700"}`}>

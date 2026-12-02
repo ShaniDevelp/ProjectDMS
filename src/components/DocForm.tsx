@@ -52,13 +52,12 @@ const CFG: Record<DocKind, { lines: LineMode; rate: "sell" | "buy" | null; fixed
 /** Sentinel <option> value that opens the "add new" popup instead of selecting. */
 const ADD = "__add__";
 
-type WhKind = "godown" | "van";
 type QuickKind = "customers" | "suppliers" | "salespersons" | "warehouses" | "items";
 const QUICK: Record<QuickKind, { title: string; option: string; subtitle: string }> = {
   customers: { title: "New customer (shop)", option: "+ Add new customer…", subtitle: "Saved to Setup → Customers and selected here." },
   suppliers: { title: "New supplier", option: "+ Add new supplier…", subtitle: "Saved to Setup → Suppliers and selected here." },
-  salespersons: { title: "New salesperson", option: "+ Add new salesperson…", subtitle: "Saved to Setup → Salespeople and selected here." },
-  warehouses: { title: "New warehouse / van", option: "+ Add new warehouse / van…", subtitle: "Saved to Setup → Warehouses & Vans and selected here." },
+  salespersons: { title: "New salesperson", option: "+ Add new salesperson…", subtitle: "Saved to Setup → Employees and selected here." },
+  warehouses: { title: "New warehouse", option: "+ Add new warehouse…", subtitle: "Saved to Setup → Warehouses and selected here." },
   items: { title: "New item", option: "+ Add new item…", subtitle: "Saved to Setup → Items and selected on this line." },
 };
 
@@ -163,7 +162,7 @@ export function DocForm({
       date: localToday(),
       warehouseId: String(ph.warehouseId ?? firstGodown?.id ?? ""),
       fromWarehouseId: String(firstGodown?.id ?? ""),
-      toWarehouseId: String(lists.warehouses.find((w) => w.kind === "van")?.id ?? ""),
+      toWarehouseId: String(lists.warehouses.find((w) => w.id !== firstGodown?.id)?.id ?? ""),
       customerId: ph.customerId ? String(ph.customerId) : (defaults?.customerId ?? ""),
       supplierId: ph.supplierId ? String(ph.supplierId) : (defaults?.supplierId ?? ""),
       salespersonId: ph.salespersonId
@@ -415,62 +414,25 @@ export function DocForm({
   // PO: batch no. / expiry are only known when the goods arrive, so just say where they go.
   const poBatchCol = kind === "purchase_order" && lines.some((l) => itemById.get(l.itemId)?.has_batch);
 
-  // Warehouses (godowns) and vans are never mixed in one dropdown. Documents that can use either
-  // get a Warehouse / Van switch; buying and sales orders only ever use warehouses.
-  const WH_ONLY = kind === "purchase_order" || kind === "grn" || kind === "sales_order";
-  const kindOf = (id: string) => lists.warehouses.find((w) => String(w.id) === id)?.kind as WhKind | undefined;
-  const [whType, setWhType] = useState<Record<string, WhKind>>(() => ({
-    warehouseId: WH_ONLY ? "godown" : (kindOf(head.warehouseId) ?? "godown"),
-    fromWarehouseId: kindOf(head.fromWarehouseId) ?? "godown",
-    toWarehouseId: kindOf(head.toWarehouseId) ?? "van",
-  }));
-
-  const switchType = (k: string, t: WhKind) => {
-    setWhType((w) => ({ ...w, [k]: t }));
-    if (kindOf(head[k]) !== t) set(k, String(lists.warehouses.find((w) => w.kind === t)?.id ?? ""));
-  };
-
   const whSelect = (k: string, label: string) => {
-    const t: WhKind = WH_ONLY ? "godown" : whType[k];
-    const word = t === "van" ? "van" : "warehouse";
-    const opts = lists.warehouses.filter((w) => w.kind === t);
+    const opts = lists.warehouses;
     return (
       <div>
-        <div className="mb-1 flex items-center justify-between gap-2">
-          <label className="label mb-0">{WH_ONLY ? (label ? `${label} warehouse *` : "Warehouse *") : `${label} *`}</label>
-          {!WH_ONLY && (
-            <div className="inline-flex rounded-md bg-muted p-0.5 text-[11px] font-medium" role="group" aria-label={`${label}: warehouse or van`}>
-              {(["godown", "van"] as const).map((x) => (
-                <button
-                  key={x}
-                  type="button"
-                  aria-pressed={t === x}
-                  onClick={() => switchType(k, x)}
-                  className={`rounded px-2 py-0.5 transition-colors ${t === x ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"}`}
-                >
-                  {x === "van" ? "Van" : "Warehouse"}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+        <label className="label">{label ? `${label} warehouse *` : "Warehouse *"}</label>
         <select
           className="input"
-          value={kindOf(head[k]) === t ? head[k] : ""}
+          value={head[k]}
           onChange={(e) =>
             withAdd(
               "warehouses",
               (v) => set(k, v),
-              (o) => {
-                setWhType((w) => ({ ...w, [k]: (o.kind as WhKind) ?? t }));
-                set(k, String(o.id));
-              },
-              { initial: { kind: t }, title: t === "van" ? "New van" : "New warehouse" },
+              (o) => set(k, String(o.id)),
+              { initial: {}, title: "New warehouse" },
             )(e.target.value)
           }
         >
-          <option value="">{opts.length ? `Select ${word}…` : `No ${word}s yet`}</option>
-          <option value={ADD}>+ Add new {word}…</option>
+          <option value="">{opts.length ? "Select warehouse…" : "No warehouses yet"}</option>
+          <option value={ADD}>+ Add new warehouse…</option>
           {opts.map((w) => (
             <option key={w.id} value={w.id}>
               {w.name}

@@ -1,5 +1,6 @@
-import { InboxIcon, PlusIcon, SearchIcon, SearchXIcon, SlidersHorizontalIcon, XIcon } from "lucide-react";
+import { InboxIcon, PlusIcon, SearchIcon, SearchXIcon, XIcon } from "lucide-react";
 import Link from "next/link";
+import { AutoFilterForm } from "@/components/AutoFilterForm";
 import type { ReactNode } from "react";
 import { DialogLink } from "@/components/DialogLink";
 import { MasterDialogHost } from "@/components/MasterDialogHost";
@@ -68,13 +69,10 @@ export function SearchField({ defaultValue, placeholder }: { defaultValue: strin
 }
 
 /** Apply (submit) + optional Clear link. */
+/** Filters apply as you pick them; this only offers a way back to everything. */
 export function FilterButtons({ clearHref }: { clearHref: string | null }) {
   return (
     <div className="flex items-end gap-2">
-      <button className="btn" type="submit">
-        <SlidersHorizontalIcon className="size-4" />
-        Apply
-      </button>
       {clearHref && (
         <Link className={buttonVariants({ variant: "ghost", className: "text-muted-foreground" })} href={clearHref}>
           <XIcon />
@@ -188,8 +186,7 @@ export function SetupView({
 
       <Card>
         {/* ───── Search + filters ───── */}
-        <form
-          method="get"
+        <AutoFilterForm
           action={base}
           className={`${FILTER_BAR} 2xl:grid-cols-[minmax(220px,2fr)_repeat(var(--cols),minmax(140px,1fr))_auto]`}
           style={{ "--cols": selectCols + 1 } as React.CSSProperties}
@@ -218,7 +215,7 @@ export function SetupView({
             </select>
           </FilterField>
           <FilterButtons clearHref={anyFilter ? base : null} />
-        </form>
+        </AutoFilterForm>
 
         {/* Status chips */}
         <Chips

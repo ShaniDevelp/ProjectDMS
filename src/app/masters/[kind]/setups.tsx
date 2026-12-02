@@ -216,42 +216,38 @@ const suppliers: SetupConfig = {
   ],
 };
 
-// ───── Warehouses & vans ─────
+// ───── Warehouses ─────
 const warehouses: SetupConfig = {
   kind: "warehouses",
-  title: "Warehouses & Vans",
-  subtitle: "Places that hold stock: godowns and delivery vans.",
-  singular: "place",
-  searchPlaceholder: "Warehouse or van name…",
+  title: "Warehouses",
+  subtitle: "Places that hold your stock.",
+  singular: "warehouse",
+  searchPlaceholder: "Warehouse name…",
   search: (r) => [r.name],
   shows: {
-    godown: { label: "Warehouses", match: (r) => r.kind !== "van" },
-    van: { label: "Vans", match: (r) => r.kind === "van" },
+    active: { label: "Active", match: (r) => Boolean(r.active) },
     empty: { label: "Empty", match: (r) => n(r.stock_pcs) <= 0 },
     inactive: { label: "Inactive", match: (r) => !r.active },
   },
   sorts: {
-    type: { label: "Type, then name", cmp: (a, b) => s(a.kind).localeCompare(s(b.kind)) || byName(a, b) },
     name: { label: "Name (A–Z)", cmp: byName },
     value: { label: "Stock value (highest)", cmp: desc("stock_value") },
   },
   cards: (rows) => {
-    const vans = rows.filter((r) => r.kind === "van");
-    const godowns = rows.filter((r) => r.kind !== "van");
+    const active = rows.filter((r) => r.active);
     return [
-      { label: "Places", value: rows.length, hint: "Warehouses + vans", show: "" },
-      { label: "Warehouses", value: godowns.length, hint: fmtMoney(sum(godowns, "stock_value")), show: "godown" },
-      { label: "Vans", value: vans.length, hint: fmtMoney(sum(vans, "stock_value")), show: "van" },
+      { label: "Warehouses", value: rows.length, hint: `${active.length} active`, show: "" },
       { label: "Total stock value", value: fmtMoney(sum(rows, "stock_value")), hint: "At buying cost" },
+      { label: "Pieces in stock", value: sum(rows, "stock_pcs").toLocaleString("en-PK"), hint: "All warehouses" },
+      { label: "Empty", value: rows.filter((r) => n(r.stock_pcs) <= 0).length, hint: "No stock right now", show: "empty" },
     ];
   },
   columns: [
     {
-      h: "Place",
+      h: "Warehouse",
       cell: (r) => (
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="font-medium text-foreground">{s(r.name)}</span>
-          {r.kind === "van" ? <Badge label="Van" tone="blue" /> : <Badge label="Warehouse" tone="gray" />}
           {!r.active && <Badge label="Inactive" tone="gray" />}
         </div>
       ),
@@ -264,32 +260,57 @@ const warehouses: SetupConfig = {
   muted: (r) => !r.active,
 };
 
-// ───── Salespeople ─────
+// ───── Employees ─────
+const ROLE: Record<string, { label: string; tone: "blue" | "green" | "amber" }> = {
+  admin: { label: "Administrator", tone: "blue" },
+  salesperson: { label: "Salesperson", tone: "green" },
+  delivery: { label: "Delivery rider", tone: "amber" },
+};
+const isRep = (r: Row) => r.role === "salesperson";
+
 const salespersons: SetupConfig = {
   kind: "salespersons",
-  title: "Salespeople",
-  subtitle: "Order bookers and delivery staff: their shops, sales and what those shops owe.",
-  singular: "salesperson",
-  searchPlaceholder: "Name or phone…",
-  search: (r) => [r.name, r.phone],
+  title: "Employees",
+  subtitle: "Everyone who works for you: administrators, salespeople and delivery riders. Salespeople cover areas and get the shops in them.",
+  singular: "employee",
+  searchPlaceholder: "Name, phone or area…",
+  search: (r) => [r.name, r.phone, r.areas],
+  selects: [
+    {
+      param: "role",
+      label: "Role",
+      all: "All roles",
+      options: Object.entries(ROLE).map(([value, x]) => ({ value, label: x.label })),
+      match: (r, v) => s(r.role) === v,
+    },
+  ],
   shows: {
     active: { label: "Active", match: (r) => Boolean(r.active) },
-    noshops: { label: "No shops assigned", match: (r) => !n(r.customer_count) },
+    nologin: { label: "No login yet", match: (r) => !r.login_email },
+    noareas: { label: "Salespeople without areas", match: (r) => isRep(r) && !r.areas },
     inactive: { label: "Inactive", match: (r) => !r.active },
   },
   sorts: {
     name: { label: "Name (A–Z)", cmp: byName },
+    role: { label: "Role, then name", cmp: (a, b) => s(a.role).localeCompare(s(b.role)) || byName(a, b) },
     sales: { label: "Sales this month (highest)", cmp: desc("sales_month") },
     owed: { label: "Shops owe (highest)", cmp: desc("owed") },
     shops: { label: "Most shops", cmp: desc("customer_count") },
   },
   cards: (rows) => {
     const active = rows.filter((r) => r.active);
+    const reps = active.filter(isRep);
     return [
-      { label: "Salespeople", value: active.length, hint: `${rows.length - active.length} inactive`, show: "" },
+      { label: "Employees", value: active.length, hint: `${reps.length} salespeople · ${active.filter((r) => r.role === "delivery").length} riders`, show: "" },
       { label: "Sales this month", value: fmtMoney(sum(rows, "sales_month")), hint: "Confirmed invoices", tone: "green" },
       { label: "Their shops owe", value: fmtMoney(sum(rows, "owed")), hint: "To collect", tone: sum(rows, "owed") > 0 ? "amber" : undefined },
-      { label: "Shops covered", value: sum(rows, "customer_count"), hint: "Assigned to someone" },
+      {
+        label: "Without a login",
+        value: rows.filter((r) => !r.login_email).length,
+        hint: "Give one on the Team page",
+        tone: rows.some((r) => r.active && !r.login_email) ? "amber" : undefined,
+        show: "nologin",
+      },
     ];
   },
   columns: [
@@ -305,11 +326,36 @@ const salespersons: SetupConfig = {
         </div>
       ),
     },
+    { h: "Role", cell: (r) => <Badge label={ROLE[s(r.role)]?.label ?? s(r.role)} tone={ROLE[s(r.role)]?.tone ?? "gray"} /> },
+    {
+      h: "Areas",
+      cell: (r) =>
+        !isRep(r) ? (
+          dim("—")
+        ) : r.areas ? (
+          <span className="text-sm">{s(r.areas)}</span>
+        ) : (
+          <span className="text-xs font-medium text-amber-700">No areas yet</span>
+        ),
+    },
+    {
+      h: "Login",
+      cell: (r) =>
+        r.login_email ? (
+          <span className="text-xs text-muted-foreground">{s(r.login_email)}</span>
+        ) : (
+          <Link className="text-xs font-medium text-sky-700 hover:underline" href="/team">
+            Give a login
+          </Link>
+        ),
+    },
     {
       h: "Shops",
       num: true,
       cell: (r) =>
-        n(r.customer_count) ? (
+        !isRep(r) ? (
+          dim("—")
+        ) : n(r.customer_count) ? (
           <Link className="font-medium text-sky-700 hover:underline" href={`/masters/customers?rep=${n(r.id)}`}>
             {n(r.customer_count)}
           </Link>
@@ -331,67 +377,74 @@ const salespersons: SetupConfig = {
         ),
     },
   ],
-  actions: (r) => [{ label: "Shops", href: `/masters/customers?rep=${n(r.id)}` }],
+  actions: (r) => (isRep(r) ? [{ label: "Shops", href: `/masters/customers?rep=${n(r.id)}` }] : []),
   muted: (r) => !r.active,
 };
 
-// ───── Areas ─────
-const territories = (all: Opt[]): SetupConfig => ({
+// ───── Areas (City → Sub-area) ─────
+const territories = (all: Opt[], cities: Opt[]): SetupConfig => ({
   kind: "territories",
   title: "Areas",
-  subtitle: "Territories your shops are grouped by. An area can sit inside a bigger one.",
+  subtitle: "Cities and their sub-areas. Add a city first, then its sub-areas. Salespeople are assigned areas in Employees.",
   singular: "area",
-  searchPlaceholder: "Area name…",
-  search: (r) => [r.name, r.parent],
+  searchPlaceholder: "City or sub-area…",
+  search: (r) => [r.name, r.parent, r.sub_names],
   selects: [
     {
-      param: "parent",
-      label: "Part of",
-      all: "Any",
-      options: [{ value: "top", label: "— Top level only —" }, ...all.map((t) => ({ value: String(t.id), label: t.name }))],
-      match: (r, v) => (v === "top" ? !r.parent_id : s(r.parent_id) === v),
+      param: "city",
+      label: "City",
+      all: "All cities",
+      options: cities.map((t) => ({ value: String(t.id), label: t.name })),
+      match: (r, v) => s(r.id) === v || s(r.parent_id) === v,
     },
   ],
   shows: {
-    shops: { label: "Has shops", match: (r) => n(r.customer_count) > 0 },
-    empty: { label: "No shops", match: (r) => !n(r.customer_count) },
+    cities: { label: "Cities", match: (r) => !r.parent_id },
+    subs: { label: "Sub-areas", match: (r) => Boolean(r.parent_id) },
+    norep: { label: "No salesperson", match: (r) => !r.reps },
     owed: { label: "Money owed", match: (r) => n(r.owed) > 0 },
   },
   sorts: {
+    city: { label: "City, then sub-area", cmp: () => 0 },
     name: { label: "Name (A–Z)", cmp: byName },
     shops: { label: "Most shops", cmp: desc("customer_count") },
     owed: { label: "Owed (highest)", cmp: desc("owed") },
   },
   cards: (rows) => {
-    const empty = rows.filter((r) => !n(r.customer_count)).length;
+    const cityRows = rows.filter((r) => !r.parent_id);
+    const shops = sum(cityRows, "customer_count") || sum(rows.filter((r) => r.parent_id), "customer_count");
     return [
-      { label: "Areas", value: rows.length, hint: `${rows.filter((r) => !r.parent_id).length} top level`, show: "" },
-      { label: "Shops", value: sum(rows, "customer_count"), hint: "In these areas", show: "shops" },
-      { label: "Owed in these areas", value: fmtMoney(sum(rows, "owed")), tone: sum(rows, "owed") > 0 ? "amber" : undefined, show: "owed" },
-      { label: "Areas without shops", value: empty, hint: empty ? "Nothing assigned yet" : "All in use", show: "empty" },
+      { label: "Cities", value: cityRows.length, hint: `${rows.length - cityRows.length} sub-areas`, show: "cities" },
+      { label: "Shops", value: shops, hint: "In these areas" },
+      { label: "Owed in these areas", value: fmtMoney(sum(cityRows, "owed")), tone: sum(cityRows, "owed") > 0 ? "amber" : undefined, show: "owed" },
+      { label: "Without a salesperson", value: rows.filter((r) => !r.reps).length, hint: "Nobody covers them", tone: rows.some((r) => !r.reps) ? "amber" : undefined, show: "norep" },
     ];
   },
   columns: [
     {
       h: "Area",
-      cell: (r) => (
-        <div>
-          <div className="font-medium text-foreground">{s(r.name)}</div>
-          <div className="text-xs text-muted-foreground">{r.parent ? `in ${s(r.parent)}` : "Top level"}</div>
-        </div>
-      ),
+      cell: (r) =>
+        r.parent_id ? (
+          <div className="flex items-center gap-2 pl-5">
+            <span className="text-muted-foreground/50" aria-hidden>
+              └
+            </span>
+            <div>
+              <div className="font-medium text-foreground">{s(r.name)}</div>
+              <div className="text-xs text-muted-foreground">Sub-area of {s(r.parent)}</div>
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-semibold text-foreground">{s(r.name)}</span>
+            <Badge label="City" tone="blue" />
+            <span className="text-xs text-muted-foreground">{n(r.sub_count) ? plural(n(r.sub_count), "sub-area") : "no sub-areas"}</span>
+          </div>
+        ),
     },
     {
-      h: "Sub-areas",
-      num: true,
-      cell: (r) =>
-        n(r.sub_count) ? (
-          <Link className="text-sky-700 hover:underline" href={`/masters/territories?parent=${n(r.id)}`}>
-            {n(r.sub_count)}
-          </Link>
-        ) : (
-          dim("—")
-        ),
+      h: "Salespeople",
+      cell: (r) => (r.reps ? <span className="text-sm">{s(r.reps)}</span> : <span className="text-xs font-medium text-amber-700">Nobody</span>),
     },
     {
       h: "Shops",
@@ -418,10 +471,13 @@ const territories = (all: Opt[]): SetupConfig => ({
         ),
     },
   ],
-  actions: (r) => [{ label: "Shops", href: `/masters/customers?area=${n(r.id)}` }],
+  actions: (r) => [
+    { label: "Shops", href: `/masters/customers?area=${n(r.id)}` },
+    ...(r.parent_id ? [] : [{ label: "Add a sub-area", href: `/masters/territories?new=1&subOf=${n(r.id)}` }]),
+  ],
 });
 
-export function setupConfig(kind: Exclude<MasterKind, "customers">, o: { territories: Opt[] }): SetupConfig {
+export function setupConfig(kind: Exclude<MasterKind, "customers">, o: { territories: (Opt & { parent_id?: number | null })[] }): SetupConfig {
   switch (kind) {
     case "items":
       return items;
@@ -432,6 +488,6 @@ export function setupConfig(kind: Exclude<MasterKind, "customers">, o: { territo
     case "salespersons":
       return salespersons;
     case "territories":
-      return territories(o.territories);
+      return territories(o.territories, o.territories.filter((t) => !t.parent_id));
   }
 }

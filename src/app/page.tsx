@@ -40,7 +40,7 @@ const QUICK: { href: string; label: string; icon: LucideIcon; primary?: boolean 
   { href: "/docs/purchase_order/new", label: "Purchase order", icon: ShoppingCartIcon },
   { href: "/docs/grn/new", label: "Receive goods", icon: PackageOpenIcon },
   { href: "/docs/supplier_payment/new", label: "Pay supplier", icon: HandCoinsIcon },
-  { href: "/docs/stock_transfer/new", label: "Load van", icon: TruckIcon },
+  { href: "/docs/stock_transfer/new", label: "Stock transfer", icon: TruckIcon },
   { href: "/docs/stock_adjustment/new", label: "Adjust stock", icon: ScaleIcon },
   { href: "/masters/customers?new=1", label: "Add shop", icon: StoreIcon },
   { href: "/masters/items?new=1", label: "Add item", icon: TagIcon },

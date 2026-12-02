@@ -266,7 +266,7 @@ const assignInput = z
 
 /**
  * Give orders and/or invoices to a delivery man. All or nothing. `warehouseId` overrides the document's own
- * warehouse (e.g. his van: stock leaves it for an order, goods that come back go into it for an invoice).
+ * warehouse (stock leaves it for an order, goods that come back go into it for an invoice).
  */
 export async function assignDeliveries(actor: SessionUser, input: unknown) {
   const v = assignInput.parse(input);
@@ -281,7 +281,7 @@ export async function assignDeliveries(actor: SessionUser, input: unknown) {
   const made = await db.transaction(async (tx) => {
     if (v.warehouseId) {
       const [w] = await tx.select({ id: warehouses.id }).from(warehouses).where(and(eq(warehouses.id, v.warehouseId), eq(warehouses.active, true)));
-      assert(w, "That warehouse / van is not available");
+      assert(w, "That warehouse is not available");
     }
     const out: { id: number; ref: string; customer: string; amount: number }[] = [];
     const nameOfCustomer = async (id: number) => (await tx.select({ name: customers.name }).from(customers).where(eq(customers.id, id)))[0]?.name ?? "";

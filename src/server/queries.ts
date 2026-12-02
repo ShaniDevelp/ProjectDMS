@@ -1,5 +1,6 @@
 import "server-only";
 import { sql, type SQL } from "drizzle-orm";
+import { coversShop, shopRepIdSql, shopRepsSql } from "./coverage";
 import { connection } from "next/server";
 import { db } from "@/db";
 import type { InvoicePrintData } from "@/components/InvoicePrint";
@@ -319,14 +320,14 @@ export async function formOptions() {
       sql`SELECT id, code, name, pcs_per_carton, has_batch, buy_rate, sell_rate FROM items WHERE active ORDER BY name`,
     ),
     q<{ id: number; name: string; salesperson_id: number | null; credit_limit: string | null; credit_days: number; balance: string }>(
-      sql`SELECT c.id, c.name, c.salesperson_id, c.credit_limit, c.credit_days,
+      sql`SELECT c.id, c.name, ${shopRepIdSql()} AS salesperson_id, c.credit_limit, c.credit_days,
             (SELECT coalesce(sum(amount), 0) FROM party_ledger WHERE party_type = 'customer' AND party_id = c.id) AS balance
           FROM customers c WHERE NOT c.blocked ORDER BY c.name`,
     ),
     q<{ id: number; name: string }>(sql`SELECT id, name FROM suppliers ORDER BY name`),
     q<{ id: number; name: string; kind: string }>(sql`SELECT id, name, kind FROM warehouses WHERE active ORDER BY kind, name`),
-    q<{ id: number; name: string }>(sql`SELECT id, name FROM salespersons WHERE active ORDER BY name`),
-    q<{ id: number; name: string }>(sql`SELECT id, name FROM territories ORDER BY name`),
+    q<{ id: number; name: string }>(sql`SELECT id, name FROM salespersons WHERE active AND role = 'salesperson' ORDER BY name`),
+    q<{ id: number; name: string; parent_id: number | null }>(sql`SELECT id, name, parent_id FROM territories ORDER BY name`),
     q<{ item_id: number; warehouse_id: number; qty: number }>(sql`SELECT item_id, warehouse_id, qty FROM stock_balances WHERE qty <> 0`),
     q<{ id: number; item_id: number; warehouse_id: number; batch_no: string; expiry_date: string | null; qty: number; days_left: number | null }>(
       sql`SELECT b.id, bb.item_id, bb.warehouse_id, b.batch_no, b.expiry_date::text, bb.qty, (b.expiry_date - ${today()}::date) AS days_left
@@ -455,8 +456,7 @@ export async function dashboard() {
         (SELECT coalesce(sum(amount), 0) FROM receipts WHERE status = 'submitted' AND date >= date_trunc('month', ${d}::date) AND date <= ${d}) AS collected_month,
         (SELECT coalesce(sum(amount), 0) FROM party_ledger WHERE party_type = 'supplier') AS payable,
         (SELECT coalesce(sum(${openBill}), 0) FROM purchase_bills b WHERE b.status = 'submitted' AND coalesce(b.due_date, b.date) <= ${d}::date + 7) AS payable_due,
-        (SELECT coalesce(sum(value), 0) FROM stock_balances) AS stock_value,
-        (SELECT coalesce(sum(value), 0) FROM stock_balances sb JOIN warehouses w ON w.id = sb.warehouse_id WHERE w.kind = 'van') AS van_value`),
+        (SELECT coalesce(sum(value), 0) FROM stock_balances) AS stock_value`),
     q(sql`SELECT coalesce(sum(amount), 0) AS total FROM party_ledger WHERE party_type = 'customer'`),
     // Receivables by how late (open bills only).
     q(sql`SELECT
@@ -515,7 +515,6 @@ export async function dashboard() {
     payable: n(k.payable),
     payableDue: n(k.payable_due),
     stockValue: n(k.stock_value),
-    vanValue: n(k.van_value),
     aging: { notDue: n(a.not_due), d1_15: n(a.d1_15), d16_30: n(a.d16_30), d31_60: n(a.d31_60), d60_plus: n(a.d60_plus) },
     low: low.map((r) => ({ id: Number(r.id), name: String(r.name), code: String(r.code), qty: Number(r.qty), ppc: Number(r.pcs_per_carton), reorder: Number(r.reorder_level) })),
     overdue: overdue.map((r) => ({ id: Number(r.id), no: String(r.no), customerId: Number(r.customer_id), customer: String(r.customer), days: Number(r.days), open: n(r.open) })),
@@ -618,7 +617,8 @@ export async function arAging() {
       SELECT pl.party_id, pl.against_type, pl.against_id, sum(pl.amount) AS open, min(pl.due_date) AS due
       FROM party_ledger pl WHERE pl.party_type = 'customer' GROUP BY 1, 2, 3 HAVING sum(pl.amount) <> 0
     )
-    SELECT c.id, c.name, c.phone, c.territory_id, c.salesperson_id, t.name AS territory, sp.name AS salesperson, c.credit_limit, c.blocked,
+    SELECT c.id, c.name, c.phone, c.territory_id, t.name AS territory, ${shopRepsSql()} AS salesperson,
+      (SELECT array_agg(s2.id) FROM salespersons s2 WHERE s2.role = 'salesperson' AND ${coversShop(sql`s2.id`)}) AS rep_ids, c.credit_limit, c.blocked,
       sum(oi.open) AS total,
       max(CASE WHEN oi.open > 0 AND oi.due < ${d}::date THEN ${d}::date - oi.due END) AS days_late,
       sum(CASE WHEN oi.due IS NULL OR oi.due >= ${d}::date THEN oi.open ELSE 0 END) AS not_due,
@@ -627,8 +627,8 @@ export async function arAging() {
       sum(CASE WHEN ${d}::date - oi.due BETWEEN 31 AND 60 THEN oi.open ELSE 0 END) AS d31_60,
       sum(CASE WHEN ${d}::date - oi.due > 60 THEN oi.open ELSE 0 END) AS d60_plus
     FROM open_items oi JOIN customers c ON c.id = oi.party_id
-    LEFT JOIN territories t ON t.id = c.territory_id LEFT JOIN salespersons sp ON sp.id = c.salesperson_id
-    GROUP BY c.id, t.name, sp.name ORDER BY total DESC`);
+    LEFT JOIN territories t ON t.id = c.territory_id
+    GROUP BY c.id, t.name ORDER BY total DESC`);
 }
 
 export type SalesFilter = { customerIds?: number[]; salespersonIds?: number[] };
@@ -685,8 +685,8 @@ export async function salesReportChoices() {
 
 export async function customerStatement(customerId: number) {
   await connection();
-  const [cust] = await q(sql`SELECT c.*, t.name AS territory, sp.name AS salesperson FROM customers c
-    LEFT JOIN territories t ON t.id = c.territory_id LEFT JOIN salespersons sp ON sp.id = c.salesperson_id WHERE c.id = ${customerId}`);
+  const [cust] = await q(sql`SELECT c.*, t.name AS territory, ${shopRepsSql()} AS salesperson FROM customers c
+    LEFT JOIN territories t ON t.id = c.territory_id WHERE c.id = ${customerId}`);
   if (!cust) return null;
   const entries = await q(sql`
     SELECT pl.id, pl.date::text, pl.voucher_type, pl.voucher_id, pl.amount, pl.reverses_id,
@@ -707,8 +707,8 @@ export async function customerStatement(customerId: number) {
 export async function customerLedger(customerId: number) {
   await connection();
   const d = today();
-  const [cust] = await q(sql`SELECT c.*, t.name AS territory, sp.name AS salesperson FROM customers c
-    LEFT JOIN territories t ON t.id = c.territory_id LEFT JOIN salespersons sp ON sp.id = c.salesperson_id WHERE c.id = ${customerId}`);
+  const [cust] = await q(sql`SELECT c.*, t.name AS territory, ${shopRepsSql()} AS salesperson FROM customers c
+    LEFT JOIN territories t ON t.id = c.territory_id WHERE c.id = ${customerId}`);
   if (!cust) return null;
   const [entries, bills, credit] = await Promise.all([
     q(sql`
@@ -832,11 +832,12 @@ export async function freeGoodsReport() {
 export async function mastersList(kind: string) {
   switch (kind) {
     case "customers":
-      return q(sql`SELECT c.*, t.name AS territory, sp.name AS salesperson,
+      return q(sql`SELECT c.*, t.name AS territory, t.parent_id AS territory_parent_id, pt.name AS city, ${shopRepsSql()} AS salesperson,
+          (SELECT array_agg(s2.id) FROM salespersons s2 WHERE s2.role = 'salesperson' AND ${coversShop(sql`s2.id`)}) AS rep_ids,
           (SELECT coalesce(sum(amount),0) FROM party_ledger WHERE party_type='customer' AND party_id=c.id) AS balance,
           od.overdue, od.days_late,
           (SELECT max(i.date)::text FROM sales_invoices i WHERE i.customer_id = c.id AND i.status = 'submitted') AS last_sale
-        FROM customers c LEFT JOIN territories t ON t.id = c.territory_id LEFT JOIN salespersons sp ON sp.id = c.salesperson_id
+        FROM customers c LEFT JOIN territories t ON t.id = c.territory_id LEFT JOIN territories pt ON pt.id = t.parent_id
         LEFT JOIN LATERAL (
           SELECT coalesce(sum(o.open), 0) AS overdue, max(current_date - i.due_date) AS days_late
           FROM sales_invoices i
@@ -865,22 +866,31 @@ export async function mastersList(kind: string) {
         FROM warehouses w
         LEFT JOIN (SELECT warehouse_id, sum(value) AS value, sum(qty) AS pcs, count(DISTINCT item_id) FILTER (WHERE qty > 0) AS items
           FROM stock_balances GROUP BY warehouse_id) sb ON sb.warehouse_id = w.id
-        ORDER BY w.kind, w.name`);
+        ORDER BY w.name`);
     case "salespersons":
       return q(sql`SELECT s.*,
-          (SELECT count(*)::int FROM customers c WHERE c.salesperson_id = s.id) AS customer_count,
+          (SELECT array_agg(st.territory_id ORDER BY st.territory_id) FROM salesperson_territories st WHERE st.salesperson_id = s.id) AS territory_ids,
+          (SELECT string_agg(t.name, ', ' ORDER BY t.name) FROM salesperson_territories st JOIN territories t ON t.id = st.territory_id
+            WHERE st.salesperson_id = s.id) AS areas,
+          (SELECT count(*)::int FROM customers c WHERE s.role = 'salesperson' AND ${coversShop(sql`s.id`)}) AS customer_count,
           (SELECT coalesce(sum(i.total), 0) FROM sales_invoices i WHERE i.salesperson_id = s.id AND i.status = 'submitted'
             AND i.date >= date_trunc('month', current_date)) AS sales_month,
           (SELECT coalesce(sum(pl.amount), 0) FROM party_ledger pl JOIN customers c ON c.id = pl.party_id
-            WHERE pl.party_type = 'customer' AND c.salesperson_id = s.id) AS owed
+            WHERE pl.party_type = 'customer' AND s.role = 'salesperson' AND ${coversShop(sql`s.id`)}) AS owed,
+          (SELECT u.email FROM users u WHERE u.salesperson_id = s.id ORDER BY u.id LIMIT 1) AS login_email
         FROM salespersons s ORDER BY s.name`);
     case "territories":
-      return q(sql`SELECT t.*, p.name AS parent,
+      return q(sql`SELECT t.*, p.name AS parent, CASE WHEN t.parent_id IS NULL THEN 'city' ELSE 'area' END AS level,
           (SELECT count(*)::int FROM territories x WHERE x.parent_id = t.id) AS sub_count,
-          (SELECT count(*)::int FROM customers c WHERE c.territory_id = t.id) AS customer_count,
-          (SELECT coalesce(sum(pl.amount), 0) FROM party_ledger pl JOIN customers c ON c.id = pl.party_id
-            WHERE pl.party_type = 'customer' AND c.territory_id = t.id) AS owed
-        FROM territories t LEFT JOIN territories p ON p.id = t.parent_id ORDER BY t.name`);
+          (SELECT string_agg(x.name, ', ' ORDER BY x.name) FROM territories x WHERE x.parent_id = t.id) AS sub_names,
+          (SELECT count(*)::int FROM customers c LEFT JOIN territories ct ON ct.id = c.territory_id
+            WHERE c.territory_id = t.id OR ct.parent_id = t.id) AS customer_count,
+          (SELECT coalesce(sum(pl.amount), 0) FROM party_ledger pl JOIN customers c ON c.id = pl.party_id LEFT JOIN territories ct ON ct.id = c.territory_id
+            WHERE pl.party_type = 'customer' AND (c.territory_id = t.id OR ct.parent_id = t.id)) AS owed,
+          (SELECT string_agg(DISTINCT s.name, ', ') FROM salesperson_territories st JOIN salespersons s ON s.id = st.salesperson_id
+            WHERE st.territory_id IN (t.id, t.parent_id)) AS reps
+        FROM territories t LEFT JOIN territories p ON p.id = t.parent_id
+        ORDER BY coalesce(p.name, t.name), t.parent_id NULLS FIRST, t.name`);
     default:
       return [];
   }

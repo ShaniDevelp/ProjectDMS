@@ -24,7 +24,7 @@ export function AutoFilterForm({ action, className, style, children }: { action:
       params.set("f", "1");
       start(() => router.replace(`${action}?${params.toString()}`, { scroll: false }));
     };
-    const isSearch = (t: EventTarget | null) => t instanceof HTMLInputElement && t.type === "search";
+    const isSearch = (t: EventTarget | null) => t instanceof HTMLInputElement && (t.type === "search" || t.type === "text");
     const onInput = (e: Event) => {
       if (!isSearch(e.target)) return;
       clearTimeout(timer);
@@ -55,6 +55,13 @@ export function AutoFilterForm({ action, className, style, children }: { action:
     <form ref={ref} method="get" action={action} className={className} style={style} aria-busy={pending}>
       <input type="hidden" name="f" value="1" />
       {children}
+      {/* Results are on their way: a thin bar across the top of the screen. */}
+      <span
+        aria-hidden
+        className={`pointer-events-none fixed inset-x-0 top-0 z-50 h-0.5 overflow-hidden transition-opacity duration-300 ${pending ? "opacity-100" : "opacity-0"}`}
+      >
+        <span className="block h-full w-1/3 animate-[bar-slide_1.1s_ease-in-out_infinite] rounded-full bg-sky-500" />
+      </span>
     </form>
   );
 }

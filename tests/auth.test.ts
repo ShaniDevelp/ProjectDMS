@@ -122,10 +122,15 @@ describe("sessions", () => {
   });
 });
 
+/** An employee (Setup → Employees) in a distributor; every login is made for one. */
+const emp = (distributorId: number, name: string, role: "admin" | "salesperson" | "delivery") =>
+  runAsTenant(distributorId, () => saveSalesperson({ name, role }));
+
 describe("invite flow", () => {
   it("admin invites → person sets own password → can sign in; link is single use", async () => {
     const admin = await asSession((await makeUser((await newTenant("D")).id)).id);
-    const inv = await inviteUser(admin, { name: "Ali", email: "Ali@Example.com", role: "salesperson" });
+    const ali = await emp(admin.distributorId, "Ali", "salesperson");
+    const inv = await inviteUser(admin, { email: "Ali@Example.com", role: "salesperson", salespersonId: ali.id });
     expect(inv.user.status).toBe("invited");
     expect(inv.user.distributorId).toBe(admin.distributorId);
     expect(inv.user.passwordHash).toBeNull();
@@ -148,7 +153,8 @@ describe("invite flow", () => {
 
   it("expired, replaced and weak-password links are refused", async () => {
     const admin = await asSession((await makeUser((await newTenant("D")).id)).id);
-    const inv = await inviteUser(admin, { name: "Ali", email: "ali@example.com", role: "delivery" });
+    const rider = await emp(admin.distributorId, "Ali", "delivery");
+    const inv = await inviteUser(admin, { email: "ali@example.com", role: "delivery", salespersonId: rider.id });
     await expect(consumeToken(inv.token, "short")).rejects.toThrow();
 
     const fresh = await newLink(admin, inv.user.id); // regenerating kills the old link
@@ -193,7 +199,7 @@ describe("team management guards", () => {
     const victim = await makeUser(b.id, { role: "salesperson" });
     await expect(setActive(adminA, victim.id, false)).rejects.toThrow(/not found/i);
     await expect(newLink(adminA, victim.id)).rejects.toThrow(/not found/i);
-    await expect(updateUser(adminA, victim.id, { name: "x", role: "admin" })).rejects.toThrow(/not found/i);
+    await expect(updateUser(adminA, victim.id, { role: "admin", salespersonId: 1 })).rejects.toThrow(/not found/i);
     await expect(revokeInvite(adminA, victim.id)).rejects.toThrow(/not found/i);
     expect((await listTeam(adminA)).map((m) => m.id)).not.toContain(victim.id);
   });
@@ -202,11 +208,14 @@ describe("team management guards", () => {
     const d = await newTenant("D");
     const admin = await asSession((await makeUser(d.id)).id);
     await expect(setActive(admin, admin.id, false)).rejects.toThrow(/own login/);
-    await expect(updateUser(admin, admin.id, { name: "Me", role: "delivery" })).rejects.toThrow();
+    const meAsRider = await emp(d.id, "Me", "delivery");
+    await expect(updateUser(admin, admin.id, { role: "delivery", salespersonId: meAsRider.id })).rejects.toThrow();
 
     const second = await makeUser(d.id, { email: "second@example.com" });
-    await updateUser(admin, second.id, { name: "Second", role: "salesperson" }); // fine: another admin remains
-    await expect(updateUser(admin, admin.id, { name: "Me", role: "salesperson" })).rejects.toThrow();
+    const rep = await emp(d.id, "Second", "salesperson");
+    await updateUser(admin, second.id, { role: "salesperson", salespersonId: rep.id }); // fine: another admin remains
+    const rep2 = await emp(d.id, "Me as rep", "salesperson");
+    await expect(updateUser(admin, admin.id, { role: "salesperson", salespersonId: rep2.id })).rejects.toThrow();
   });
 
   it("disabling signs the user out; pending invites can be removed, joined users cannot", async () => {
@@ -219,21 +228,35 @@ describe("team management guards", () => {
     await expect(revokeInvite(admin, staff.id)).rejects.toThrow(/pending/);
     await setActive(admin, staff.id, true);
 
-    const inv = await inviteUser(admin, { name: "Pending", email: "p@example.com", role: "salesperson" });
+    const pend = await emp(d.id, "Pending", "salesperson");
+    const inv = await inviteUser(admin, { email: "p@example.com", role: "salesperson", salespersonId: pend.id });
     await revokeInvite(admin, inv.user.id);
     expect(await peekToken(inv.token)).toBeNull();
     expect(await authDb.select().from(users).where(eq(users.email, "p@example.com"))).toHaveLength(0);
   });
 
-  it("only links salespersons that belong to the same distributor", async () => {
+  it("only links employees that belong to the same distributor", async () => {
     const a = await newTenant("A");
     const b = await newTenant("B");
     const adminA = await asSession((await makeUser(a.id)).id);
-    const spB = await runAsTenant(b.id, () => saveSalesperson({ name: "Bee" }));
-    await expect(inviteUser(adminA, { name: "X", email: "x@example.com", role: "salesperson", salespersonId: spB.id })).rejects.toThrow(/Unknown salesperson/);
-    const spA = await runAsTenant(a.id, () => saveSalesperson({ name: "Ay" }));
-    const ok = await inviteUser(adminA, { name: "X", email: "x@example.com", role: "salesperson", salespersonId: spA.id });
+    const spB = await emp(b.id, "Bee", "salesperson");
+    await expect(inviteUser(adminA, { email: "x@example.com", role: "salesperson", salespersonId: spB.id })).rejects.toThrow(/Unknown employee/);
+    const spA = await emp(a.id, "Ay", "salesperson");
+    const ok = await inviteUser(adminA, { email: "x@example.com", role: "salesperson", salespersonId: spA.id });
     expect(ok.user.salespersonId).toBe(spA.id);
+    expect(ok.user.name).toBe("Ay"); // the login takes the employee's name
+  });
+
+  it("a login needs an employee of the same role, and one employee gets only one login", async () => {
+    const d = await newTenant("D");
+    const admin = await asSession((await makeUser(d.id)).id);
+    const rider = await emp(d.id, "Rider", "delivery");
+    await expect(inviteUser(admin, { email: "r@example.com", role: "salesperson", salespersonId: rider.id })).rejects.toThrow(/not a salesperson/);
+    await expect(inviteUser(admin, { email: "r@example.com", role: "delivery" })).rejects.toThrow();
+    await inviteUser(admin, { email: "r@example.com", role: "delivery", salespersonId: rider.id });
+    await expect(inviteUser(admin, { email: "r2@example.com", role: "delivery", salespersonId: rider.id })).rejects.toThrow(/already has a login/);
+    // The employee's role then follows the login: it can't be changed from Employees.
+    await expect(runAsTenant(d.id, () => saveSalesperson({ name: "Rider", role: "salesperson" }, rider.id))).rejects.toThrow(/Team page/);
   });
 
   it("duplicate email is refused across distributors too (one email = one login)", async () => {
@@ -241,7 +264,8 @@ describe("team management guards", () => {
     const b = await newTenant("B");
     await makeUser(b.id, { email: "taken@example.com" });
     const adminA = await asSession((await makeUser(a.id)).id);
-    await expect(inviteUser(adminA, { name: "X", email: "taken@example.com", role: "delivery" })).rejects.toThrow(/already exists/);
+    const x = await emp(a.id, "X", "delivery");
+    await expect(inviteUser(adminA, { email: "taken@example.com", role: "delivery", salespersonId: x.id })).rejects.toThrow(/already exists/);
   });
 });
 

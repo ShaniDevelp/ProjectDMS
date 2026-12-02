@@ -6,7 +6,7 @@ import { activityLog, distributors, salesOrders, soLines } from "@/db/schema";
 import { repMayVisit } from "@/lib/roles";
 import { latestActivity } from "@/server/activity";
 import { repDashboard, repFormOptions, repOrder, repOrders, repShops } from "@/server/rep";
-import { saveCustomer, saveSalesperson } from "@/server/masters";
+import { saveCustomer, saveSalesperson, saveTerritory } from "@/server/masters";
 import { closeDb, makeUser, resetDb, seedBasics, tokenFor } from "./helpers";
 
 const shopData = { customerType: "Retail shop", ownerName: "Owner", phone: "0300-1234567", address: "Main Road" };
@@ -31,8 +31,10 @@ const lines = (qty = 12) => [{ itemId: String(s.tea.id), qty, rate: "1" }]; // r
 beforeEach(async () => {
   await resetDb();
   s = await seedBasics();
-  zed = await saveSalesperson({ name: "Zed" });
-  zedShop = await saveCustomer({ ...shopData, name: "Zed's Shop", salespersonId: zed.id, creditLimit: 100000, creditDays: 7 });
+  // Zed covers another city; shops belong to whoever covers their area.
+  const karachi = await saveTerritory({ name: "Karachi", level: "city" });
+  zed = await saveSalesperson({ name: "Zed", role: "salesperson", territoryIds: [karachi.id] });
+  zedShop = await saveCustomer({ ...shopData, name: "Zed's Shop", territoryId: karachi.id, creditLimit: 100000, creditDays: 7 });
   const [d] = await authDb.select().from(distributors);
   adminToken = await tokenFor((await makeUser(d.id)).id);
   repToken = await tokenFor((await makeUser(d.id, { role: "salesperson", name: "Ali Khan", salespersonId: s.ali.id })).id);
@@ -67,7 +69,7 @@ describe("salesperson books an order", () => {
   });
 
   it("leaves no half-saved order when the credit check fails", async () => {
-    const tight = await saveCustomer({ ...shopData, name: "Tiny Shop", salespersonId: s.ali.id, creditLimit: 500, creditDays: 7 });
+    const tight = await saveCustomer({ ...shopData, name: "Tiny Shop", territoryId: s.city.id, creditLimit: 500, creditDays: 7 });
     const res = await createRepOrderAction({ customerId: String(tight.id), lines: lines(12) });
     expect(res.ok).toBe(false);
     expect(!res.ok && res.error).toMatch(/credit limit/i);

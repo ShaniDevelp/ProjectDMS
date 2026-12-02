@@ -1,5 +1,6 @@
-import { FilterIcon, InboxIcon, RotateCcwIcon, SlidersHorizontalIcon, type LucideIcon } from "lucide-react";
+import { InboxIcon, RotateCcwIcon, SlidersHorizontalIcon, type LucideIcon } from "lucide-react";
 import Link from "next/link";
+import { AutoFilterForm } from "./AutoFilterForm";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
@@ -21,7 +22,6 @@ export function ReportFilters({
   canReset = false,
   summary,
   top,
-  submitLabel = "Apply",
 }: {
   action: string;
   hidden?: Record<string, string | undefined | null>;
@@ -31,7 +31,6 @@ export function ReportFilters({
   summary?: ReactNode;
   /** Rendered between the header and the form (e.g. period chips, place tabs). */
   top?: ReactNode;
-  submitLabel?: string;
 }) {
   const hid = Object.entries(hidden ?? {}).filter((e): e is [string, string] => Boolean(e[1]));
   return (
@@ -45,27 +44,21 @@ export function ReportFilters({
           {summary && <span className="text-xs text-muted-foreground">{summary}</span>}
         </div>
         {top}
-        <form method="get" action={action} className="flex flex-wrap items-end gap-3 p-4 text-sm">
+        <AutoFilterForm action={action} className="flex flex-wrap items-end gap-3 p-4 text-sm">
           {hid.map(([k, v]) => (
             <input key={k} type="hidden" name={k} value={v} />
           ))}
           {children}
-          <div className="flex items-center gap-1.5">
-            <button className="btn-primary" type="submit">
-              <FilterIcon aria-hidden />
-              {submitLabel}
-            </button>
-            {canReset && resetHref && (
-              <Link
-                href={resetHref}
-                className="inline-flex h-9 items-center gap-1.5 rounded-md px-3 text-sm font-medium text-muted-foreground hover:bg-accent hover:text-foreground [&_svg]:size-4"
-              >
-                <RotateCcwIcon aria-hidden />
-                Reset
-              </Link>
-            )}
-          </div>
-        </form>
+          {canReset && resetHref && (
+            <Link
+              href={resetHref}
+              className="inline-flex h-9 items-center gap-1.5 rounded-md px-3 text-sm font-medium text-muted-foreground duration-200 animate-in fade-in-0 hover:bg-accent hover:text-foreground [&_svg]:size-4"
+            >
+              <RotateCcwIcon aria-hidden />
+              Reset
+            </Link>
+          )}
+        </AutoFilterForm>
       </section>
       {summary && <p className="mb-3 hidden text-sm text-muted-foreground print:block">{summary}</p>}
     </>

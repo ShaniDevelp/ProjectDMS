@@ -1,5 +1,6 @@
 import { BanknoteIcon, BookOpenIcon, ClockIcon, CreditCardIcon, FileTextIcon, ReceiptTextIcon, StoreIcon, ThumbsUpIcon, TriangleAlertIcon, XIcon } from "lucide-react";
 import Link from "next/link";
+import { AutoFilterForm } from "@/components/AutoFilterForm";
 import { notFound } from "next/navigation";
 import { CardHeading, EmptyState, NextActionLink } from "@/components/DmsListKit";
 import { PrintButton } from "@/components/PrintButton";
@@ -279,7 +280,7 @@ export default async function CustomerLedgerPage({ params, searchParams }: PageP
           <CardHeading
             icon={BookOpenIcon}
             right={
-              <form method="get" className="no-print flex flex-wrap items-center gap-2 text-xs font-normal">
+              <AutoFilterForm action={base} className="no-print flex flex-wrap items-center gap-2 text-xs font-normal">
                 <label className="text-muted-foreground" htmlFor="lf">
                   From
                 </label>
@@ -288,15 +289,12 @@ export default async function CustomerLedgerPage({ params, searchParams }: PageP
                   To
                 </label>
                 <input id="lt" type="date" name="to" defaultValue={to} className="input h-8 w-auto px-2 text-xs" />
-                <button className="btn h-8 text-xs" type="submit">
-                  Show
-                </button>
                 {(from || to) && (
                   <Link className="btn h-8 border-transparent bg-transparent text-xs text-muted-foreground shadow-none hover:text-foreground" href={base}>
                     <XIcon /> All time
                   </Link>
                 )}
-              </form>
+              </AutoFilterForm>
             }
           >
             Ledger (khata) — every bill, payment and return

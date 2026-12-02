@@ -65,7 +65,7 @@ export default async function AgingPage({ searchParams }: PageProps<"/reports/ag
     (r) =>
       (!needle || [r.name, r.phone, r.territory, r.salesperson].some((v) => s(v).toLowerCase().includes(needle))) &&
       (!area || (area === "none" ? !r.territory_id : s(r.territory_id) === area)) &&
-      (!rep || (rep === "none" ? !r.salesperson_id : s(r.salesperson_id) === rep)),
+      (!rep || (rep === "none" ? !(r.rep_ids as number[] | null)?.length : ((r.rep_ids as number[] | null) ?? []).map(String).includes(rep))),
   );
   const rows = matched.filter((r) => (!bucket || n(r[bucket]) > 0) && (!show || SHOWS[show].match(r))).sort(SORTS[sort].cmp);
   const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));

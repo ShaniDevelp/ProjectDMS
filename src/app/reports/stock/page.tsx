@@ -9,7 +9,6 @@ import {
   PackageIcon,
   PlusIcon,
   SearchXIcon,
-  TruckIcon,
   WarehouseIcon,
   XIcon,
 } from "lucide-react";
@@ -62,21 +61,19 @@ export default async function StockPage({ searchParams }: PageProps<"/reports/st
     const ordered = n(r.ordered_by_shops);
     const free = qty - ordered;
     const reorder = n(r.reorder_level);
-    const isVan = r.place_kind === "van";
-    const low = reorder > 0 && (isVan ? qty <= reorder : (itemTotal.get(n(r.id)) ?? 0) <= reorder);
+    const low = reorder > 0 && (itemTotal.get(n(r.id)) ?? 0) <= reorder;
     let status: Status;
     if (free < 0)
       status = {
         label: "Short",
         tone: "red",
         tip: `Shops ordered ${fmtQty(ordered, ppc)} but only ${fmtQty(qty, ppc)} is here.`,
-        action: isVan ? { label: "Load van", href: "/docs/stock_transfer/new" } : { label: "Order more", href: "/docs/purchase_order/new" },
+        action: { label: "Order more", href: "/docs/purchase_order/new" },
       };
-    else if (low && isVan) status = { label: "Reload van", tone: "amber", tip: `Van has ${fmtQty(qty, ppc)}; reorder level is ${fmtQty(reorder, ppc)}.`, action: { label: "Load van", href: "/docs/stock_transfer/new" } };
     else if (low) status = { label: "Low", tone: "amber", tip: `Total stock is at or below the reorder level (${fmtQty(reorder, ppc)}).`, action: { label: "Order more", href: "/docs/purchase_order/new" } };
     else if (qty === 0) status = { label: "Empty", tone: "gray", tip: "Nothing here right now." };
     else status = { label: "OK", tone: "green", tip: "Enough stock." };
-    return { r, ppc, qty, ordered, free, isVan, status };
+    return { r, ppc, qty, ordered, free, status };
   });
 
   const batches = rawBatches.map((b) => {
@@ -85,20 +82,19 @@ export default async function StockPage({ searchParams }: PageProps<"/reports/st
   });
 
   // Places for the tabs (in name order), with row counts.
-  const places = new Map<string, { name: string; van: boolean; count: number }>();
+  const places = new Map<string, { name: string; count: number }>();
   for (const x of [...rows].sort((a, b) => s(a.r.warehouse).localeCompare(s(b.r.warehouse)))) {
     const id = s(x.r.warehouse_id);
     const p = places.get(id);
     if (p) p.count++;
-    else places.set(id, { name: s(x.r.warehouse), van: x.isVan, count: 1 });
+    else places.set(id, { name: s(x.r.warehouse), count: 1 });
   }
 
   // Cards always reflect everything, so the numbers don't jump while filtering.
   const totalValue = rows.reduce((t, x) => t + n(x.r.value), 0);
   const itemsInStock = new Set(rows.filter((x) => x.qty > 0).map((x) => n(x.r.id))).size;
-  const lowRows = rows.filter((x) => x.status.label === "Low" || x.status.label === "Reload van");
-  const lowItems = new Set(lowRows.filter((x) => !x.isVan).map((x) => n(x.r.id))).size;
-  const vansToReload = lowRows.filter((x) => x.isVan).length;
+  const lowRows = rows.filter((x) => x.status.label === "Low");
+  const lowItems = new Set(lowRows.map((x) => n(x.r.id))).size;
   const shortRows = rows.filter((x) => x.free < 0);
   const expiring = batches.filter((x) => x.warn);
   const expired = expiring.filter((x) => (x.days ?? 0) < 0);
@@ -125,7 +121,7 @@ export default async function StockPage({ searchParams }: PageProps<"/reports/st
         actions={
           <>
             <Link className="btn" href="/docs/stock_transfer/new">
-              <ArrowLeftRightIcon /> Move stock (Godown ⇄ Van)
+              <ArrowLeftRightIcon /> Move stock between warehouses
             </Link>
             <Link className="btn-primary" href="/docs/stock_adjustment/new">
               <PlusIcon /> Adjust stock
@@ -140,7 +136,6 @@ export default async function StockPage({ searchParams }: PageProps<"/reports/st
           hidden={{ place, show }}
           resetHref={href({})}
           canReset={filtered}
-          submitLabel="Search"
           summary={[place ? places.get(place)?.name : "", show ? SHOW_LABEL[show] : "", q ? `“${q}”` : ""].filter(Boolean).join(" · ") || undefined}
           top={
             <nav className="flex flex-wrap gap-1.5 border-b px-3 py-2.5" aria-label="Filter by place">
@@ -152,7 +147,7 @@ export default async function StockPage({ searchParams }: PageProps<"/reports/st
                   active={place === id}
                   label={
                     <>
-                      {p.van ? <TruckIcon className="size-3.5" aria-hidden /> : <WarehouseIcon className="size-3.5" aria-hidden />}
+                      <WarehouseIcon className="size-3.5" aria-hidden />
                       {p.name}
                     </>
                   }
@@ -173,9 +168,9 @@ export default async function StockPage({ searchParams }: PageProps<"/reports/st
           <Summary label="Stock value" value={fmtMoney(totalValue)} hint={`${itemsInStock} item${itemsInStock === 1 ? "" : "s"} · at average cost`} href={href({})} active={!filtered} />
           <Summary
             label="Low stock"
-            value={lowItems + vansToReload ? `${lowItems} item${lowItems === 1 ? "" : "s"}` : "None"}
-            hint={vansToReload ? `+ ${vansToReload} van row${vansToReload === 1 ? "" : "s"} to reload` : "Time to reorder"}
-            tone={lowItems + vansToReload ? "amber" : "green"}
+            value={lowItems ? `${lowItems} item${lowItems === 1 ? "" : "s"}` : "None"}
+            hint="Time to reorder"
+            tone={lowItems ? "amber" : "green"}
             href={href({ show: "low" })}
             active={show === "low"}
           />
@@ -212,7 +207,7 @@ export default async function StockPage({ searchParams }: PageProps<"/reports/st
             <b>Free to sell</b> = In stock − Promised. That’s what you can still sell to new shops.
           </li>
           <li>
-            <b>Low</b> = total stock at or below the item’s reorder level → order more. <b>Reload van</b> = that van is running out → move stock from the godown.
+            <b>Low</b> = total stock at or below the item’s reorder level → order more.
           </li>
           <li>
             <b>Short</b> = promised more than you have → order or move stock before invoicing.
@@ -271,7 +266,7 @@ export default async function StockPage({ searchParams }: PageProps<"/reports/st
                   </tr>
                 </thead>
                 <tbody>
-                  {rp.rows.map(({ r, ppc, qty, ordered, free, isVan, status }) => (
+                  {rp.rows.map(({ r, ppc, qty, ordered, free, status }) => (
                     <tr key={`${s(r.id)}-${s(r.warehouse_id)}`} className={free < 0 ? "bg-red-50/50 hover:bg-red-50" : ""}>
                       <td>
                         <Link className="font-medium text-sky-700 underline-offset-4 hover:underline" href={`/reports/ledger?item=${s(r.id)}`} title="See every in/out movement">
@@ -283,7 +278,7 @@ export default async function StockPage({ searchParams }: PageProps<"/reports/st
                         </div>
                       </td>
                       <td className="whitespace-nowrap">
-                        {s(r.warehouse)} {isVan && <Badge label="Van" tone="blue" />}
+                        {s(r.warehouse)}
                       </td>
                       <td className="num whitespace-nowrap font-medium">{fmtQty(qty, ppc)}</td>
                       <td className="num whitespace-nowrap">{ordered ? <span className="text-amber-700">{fmtQty(ordered, ppc)}</span> : <span className="text-muted-foreground/50">—</span>}</td>
@@ -378,7 +373,7 @@ export default async function StockPage({ searchParams }: PageProps<"/reports/st
                       <div className="text-xs text-muted-foreground">{s(b.code)}</div>
                     </td>
                     <td className="whitespace-nowrap">
-                      {s(b.warehouse)} {b.place_kind === "van" && <Badge label="Van" tone="blue" />}
+                      {s(b.warehouse)}
                     </td>
                     <td className="font-mono text-xs">{s(b.batch_no)}</td>
                     <td className="whitespace-nowrap">{b.expiry_date ? fmtDate(s(b.expiry_date)) : "—"}</td>

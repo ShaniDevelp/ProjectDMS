@@ -3,7 +3,7 @@ export type Role = "admin" | "salesperson" | "delivery";
 export const ROLE_LABEL: Record<Role, string> = {
   admin: "Administrator",
   salesperson: "Salesperson",
-  delivery: "Delivery man",
+  delivery: "Delivery rider",
 };
 
 /** Pages reachable without signing in. Everything else needs a session. */

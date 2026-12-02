@@ -30,7 +30,7 @@ export const DEFAULT_SETTINGS: ReorderSettings = { windowDays: 30, coverDays: 14
 export type ItemFacts = {
   /** Pieces sold (after returns) inside the window. */
   sold: number;
-  /** Pieces on hand in all warehouses and vans. */
+  /** Pieces on hand in all warehouses. */
   stock: number;
   /** Pieces ordered from suppliers (confirmed POs) and not yet received. */
   onOrder: number;

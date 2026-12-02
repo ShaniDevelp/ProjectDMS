@@ -1,5 +1,6 @@
-import { BellOffIcon, SearchXIcon, SlidersHorizontalIcon, XIcon } from "lucide-react";
+import { BellOffIcon, SearchXIcon, XIcon } from "lucide-react";
 import Link from "next/link";
+import { AutoFilterForm } from "@/components/AutoFilterForm";
 import { connection } from "next/server";
 import { activityDetail, ActivityIcon, ActivitySentence } from "@/components/ActivityItem";
 import { EmptyState, FilterField, SearchInput } from "@/components/DmsListKit";
@@ -76,7 +77,7 @@ export default async function NotificationsPage({ searchParams }: PageProps<"/no
       </div>
 
       <Card>
-        <form method="get" action={BASE} className="grid gap-3 border-b bg-muted/30 p-4 text-sm sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-[minmax(220px,2fr)_repeat(5,minmax(130px,1fr))_auto]">
+        <AutoFilterForm action={BASE} className="grid gap-3 border-b bg-muted/30 p-4 text-sm sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-[minmax(220px,2fr)_repeat(5,minmax(130px,1fr))_auto]">
           {f.show && <input type="hidden" name="show" value={f.show} />}
           <FilterField label="Search">
             <SearchInput name="q" defaultValue={f.q} placeholder="Doc no, shop, supplier, item, file…" />
@@ -134,16 +135,13 @@ export default async function NotificationsPage({ searchParams }: PageProps<"/no
             <input type="date" name="to" defaultValue={f.to} className="input" />
           </FilterField>
           <div className="flex items-end gap-2">
-            <button className="btn" type="submit">
-              <SlidersHorizontalIcon /> Apply
-            </button>
             {anyFilter && (
               <Link className="btn border-transparent bg-transparent text-muted-foreground shadow-none hover:text-foreground" href={BASE}>
                 <XIcon /> Clear
               </Link>
             )}
           </div>
-        </form>
+        </AutoFilterForm>
 
         <Chips
           items={[

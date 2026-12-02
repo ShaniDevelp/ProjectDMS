@@ -127,6 +127,10 @@ export type BoardRow = {
   invoiceNo: string | null;
   planned: number;
   billed: number;
+  /** Goods that did not reach the shop (value at the invoice / order rate). */
+  returned: number;
+  /** Per item, for finished stops: what was planned, what reached the shop, and why not. */
+  lines: { item: string; planned: number; delivered: number; reason: string | null }[];
   collected: number;
   /** Money he took that the office has not booked as a receipt yet. */
   toReceive: number;
@@ -165,6 +169,13 @@ export async function board(distributorId: number) {
       WHERE d.status IN ('assigned', 'out') OR (d.status <> 'cancelled' AND d.completed_at >= current_date)
       ORDER BY d.assigned_to, d.id`),
   ]);
+  const doneIds = rows.filter((r) => r.status !== "assigned" && r.status !== "out").map((r) => Number(r.id));
+  const lineRows = doneIds.length
+    ? await q(sql`SELECT dl.delivery_id, it.name, dl.qty_planned, dl.qty_delivered, dl.reason, coalesce(sl.rate, il.rate) AS rate
+        FROM delivery_lines dl JOIN items it ON it.id = dl.item_id
+        LEFT JOIN so_lines sl ON sl.id = dl.so_line_id LEFT JOIN invoice_lines il ON il.id = dl.invoice_line_id
+        WHERE dl.delivery_id IN (${sql.join(doneIds.map((x) => sql`${x}`), sql`, `)}) ORDER BY dl.id`)
+    : [];
   const nameOf = new Map(men.map((x) => [x.id, x.name]));
   // A login that was disabled after getting stops still shows up, by name.
   const missing = [...new Set(rows.map((r) => Number(r.assigned_to)))].filter((id) => !nameOf.has(id));
@@ -187,6 +198,10 @@ export async function board(distributorId: number) {
     invoiceNo: (r.invoice_no as string | null) ?? null,
     planned: n(r.planned),
     billed: r.invoice_total === null ? 0 : n(r.invoice_total),
+    returned: lineRows.filter((l) => Number(l.delivery_id) === Number(r.id)).reduce((t, l) => t + Math.max(Number(l.qty_planned) - Number(l.qty_delivered), 0) * n(l.rate), 0),
+    lines: lineRows
+      .filter((l) => Number(l.delivery_id) === Number(r.id))
+      .map((l) => ({ item: String(l.name), planned: Number(l.qty_planned), delivered: Number(l.qty_delivered), reason: (l.reason as string | null) ?? null })),
     collected: n(r.collected),
     toReceive: n(r.to_receive),
     payMethod: (r.pay_method as string | null) ?? null,

@@ -165,6 +165,24 @@
   .tbl tbody tr {
     @apply transition-colors hover:bg-muted/40;
   }
+  /* Actions column pinned to the right edge: the rest of the table scrolls sideways beneath it. */
+  .tbl-sticky-end th:last-child,
+  .tbl-sticky-end td:last-child {
+    position: sticky;
+    right: 0;
+    z-index: 1;
+    background-color: var(--card);
+    box-shadow: -8px 0 8px -8px rgb(0 0 0 / 0.12);
+  }
+  .tbl-sticky-end th:last-child {
+    background-color: color-mix(in oklab, var(--muted) 50%, var(--card));
+  }
+  .tbl-sticky-end tbody tr:hover td:last-child {
+    background-color: color-mix(in oklab, var(--muted) 40%, var(--card));
+  }
+  .tbl-sticky-end tfoot td:last-child {
+    background-color: color-mix(in oklab, var(--muted) 50%, var(--card));
+  }
   .num,
   .tbl th.num {
     @apply text-right tabular-nums;
@@ -199,6 +217,16 @@
 }
 
 /* Page content fades in on navigation (opacity only, so fixed footers are not affected). */
+/* Indeterminate loading bar (filter bars while a report reloads). */
+@keyframes bar-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
 @keyframes page-in {
   from {
     opacity: 0;

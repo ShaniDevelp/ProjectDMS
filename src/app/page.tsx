@@ -35,8 +35,7 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 const QUICK: { href: string; label: string; icon: LucideIcon; primary?: boolean }[] = [
-  { href: "/docs/sales_invoice/new", label: "New invoice", icon: ReceiptTextIcon, primary: true },
-  { href: "/docs/sales_order/new", label: "Sales order", icon: ClipboardListIcon },
+  { href: "/docs/sales_order/new", label: "New sales order", icon: ClipboardListIcon, primary: true },
   { href: "/docs/receipt/new", label: "Receive payment", icon: BanknoteIcon },
   { href: "/docs/purchase_order/new", label: "Purchase order", icon: ShoppingCartIcon },
   { href: "/docs/grn/new", label: "Receive goods", icon: PackageOpenIcon },
@@ -196,7 +195,7 @@ export default async function Dashboard() {
     { n: d.todo.posToReceive, label: "purchase orders to receive", href: "/docs/purchase_order?sort=pending", tone: "sky" },
     { n: d.todo.grnsToBill, label: "goods receipts to bill", href: "/docs/grn?sort=pending", tone: "sky" },
     { n: d.todo.overLimit, label: "shops over credit limit", href: "/masters/customers?show=over", tone: "red" },
-    { n: d.todo.drafts, label: "drafts not submitted", href: "/docs/sales_invoice?status=Draft", tone: "slate" },
+    { n: d.todo.drafts, label: "drafts not submitted", href: "/docs/sales_order?status=Draft", tone: "slate" },
   ].filter((t) => t.n > 0);
   const TONE: Record<string, string> = {
     red: "bg-red-100 text-red-700 dark:bg-red-500/15 dark:text-red-400",

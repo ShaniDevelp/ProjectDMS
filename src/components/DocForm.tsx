@@ -7,7 +7,7 @@ import { useCallback, useMemo, useState, useTransition, type ReactNode } from "r
 import { createDocAction } from "@/app/actions";
 import { toast } from "@/lib/toast";
 import { createRepOrderAction } from "@/app/rep-actions";
-import { DOC_META, docHref, fmtMoney, fmtQty, type DocKind } from "@/lib/docs-meta";
+import { DOC_META, docHref, fmtMoney, fmtQty, rateLabel, type DocKind } from "@/lib/docs-meta";
 import type { FormOptions, Prefill } from "@/server/queries";
 import { PendingAttachments, uploadFiles } from "./Attachments";
 import { MasterForm } from "./MasterForm";
@@ -23,6 +23,8 @@ type Line = {
   rate: string;
   rejected: string;
   /** Free pieces from a supplier scheme (PO / GRN). */
+  /** Free goods (supplier scheme): cartons + loose pieces, like the paid qty. */
+  freeCtn: string;
   free: string;
   /** extra = free on top of the qty; included = qty already contains the free pieces (pay for qty - free). */
   freeMode: "extra" | "included";
@@ -112,6 +114,7 @@ const blankLine = (): Line => ({
   pcs: "",
   rate: "",
   rejected: "",
+  freeCtn: "",
   free: "",
   freeMode: "extra",
   batchNo: "",
@@ -195,7 +198,10 @@ export function DocForm({
           rate: String(Number(l.rate ?? 0)),
           sourceId: Number(l.po_line_id ?? l.grn_line_id ?? l.so_line_id ?? l.invoice_line_id),
           maxQty: l.max_qty !== undefined ? Number(l.max_qty) : null,
-          free: Number(l.free_qty ?? 0) ? String(Number(l.free_qty)) : "",
+          ...(() => {
+            const f = Number(l.free_qty ?? 0);
+            return { freeCtn: p > 1 ? String(Math.floor(f / p) || "") : "", free: p > 1 ? String(f % p || "") : String(f || "") };
+          })(),
         };
       });
     }
@@ -206,7 +212,9 @@ export function DocForm({
   const qtyOf = (l: Line) => (Number(l.ctn) || 0) * ppc(l.itemId) + (Number(l.pcs) || 0);
   // Supplier schemes (PO / GRN): free pieces are either extra on top of the qty, or included in it.
   const hasFree = kind === "purchase_order" || kind === "grn";
-  const freeOf = (l: Line) => (hasFree ? Number(l.free) || 0 : 0);
+  const freeOf = (l: Line) => (hasFree ? (Number(l.freeCtn) || 0) * ppc(l.itemId) + (Number(l.free) || 0) : 0);
+  /** Qty as "2 ctn + 3 pcs" for the line's item. */
+  const qtyText = (l: Line, n: number) => fmtQty(n, ppc(l.itemId));
   const freeTooMany = (l: Line) => hasFree && l.freeMode === "included" && freeOf(l) > qtyOf(l);
   /** Pieces you pay for. */
   const paidOf = (l: Line) => (hasFree && l.freeMode === "included" ? Math.max(0, qtyOf(l) - freeOf(l)) : qtyOf(l));
@@ -384,7 +392,7 @@ export function DocForm({
           `Enter the batch no. and expiry date for: ${noBatch.map((l) => itemById.get(l.itemId)?.name).join(", ")}. These items are batch tracked (copy it from the carton).`,
         );
       const bad = lines.find((l) => l.itemId && freeTooMany(l));
-      if (bad) return fail(`${itemById.get(bad.itemId)?.name ?? "An item"}: free pieces (${freeOf(bad)}) can't be more than the total qty (${qtyOf(bad)}) when they are included.`);
+      if (bad) return fail(`${itemById.get(bad.itemId)?.name ?? "An item"}: free (${qtyText(bad, freeOf(bad))}) can't be more than the total qty (${qtyText(bad, qtyOf(bad))}) when they are included.`);
       if (rep) {
         const r = await createRepOrderAction(payload());
         if (!r.ok) return fail(r.error);
@@ -395,7 +403,7 @@ export function DocForm({
       if (!res.ok && !res.id) return fail(res.error);
       // The document exists now (submitted, or saved as draft): attach the proof files to it.
       const failed = res.id && files.length ? await uploadFiles(kind, res.id, files) : [];
-      const msgs = [...(!res.ok ? [res.error] : []), ...(failed.length ? [`Saved, but some files did not upload: ${failed.join("; ")}`] : [])];
+      const msgs = [...(!res.ok ? [res.error] : res.warning ? [res.warning] : []), ...(failed.length ? [`Saved, but some files did not upload: ${failed.join("; ")}`] : [])];
       // With ?err= the document page shows it as a warning toast (Flash); otherwise confirm here.
       if (!msgs.length) toast.success(submit ? `${meta.title} saved & confirmed` : `${meta.title} saved as draft`);
       router.push(msgs.length ? `${docHref(kind, res.id!)}?err=${encodeURIComponent(msgs.join(" "))}` : docHref(kind, res.id!));
@@ -404,6 +412,8 @@ export function DocForm({
   // ───── render helpers ─────
   const fromSource = !!prefill;
   const showRate = cfg.lines === "items" || cfg.lines === "grn" || cfg.lines === "bill";
+  // PO: batch no. / expiry are only known when the goods arrive, so just say where they go.
+  const poBatchCol = kind === "purchase_order" && lines.some((l) => itemById.get(l.itemId)?.has_batch);
 
   // Warehouses (godowns) and vans are never mixed in one dropdown. Documents that can use either
   // get a Warehouse / Van switch; buying and sales orders only ever use warehouses.
@@ -749,18 +759,18 @@ export function DocForm({
               <thead>
                 <tr>
                   <th className="w-8">#</th>
-                  <th className="min-w-64">Item</th>
+                  <th className="min-w-56">Item</th>
                   {kind === "stock_adjustment" && <th className="w-32">Add / Remove</th>}
-                  <th className="w-20">Ctn</th>
-                  <th className="w-20">Pcs</th>
+                  <th className="w-20 min-w-20">Ctn</th>
+                  <th className="w-20 min-w-20">Pcs</th>
                   {hasFree && (
-                    <th className="w-32" title="Pieces the supplier gives free under a scheme. Choose whether they come on top of the qty (Extra) or are part of it (Included). Never charged, added to stock at zero cost.">
-                      Free pcs 🎁
+                    <th className="w-44 min-w-40 whitespace-nowrap" title="Goods the supplier gives free under a scheme, in cartons and/or pieces. Choose whether they come on top of the qty (Extra) or are part of it (Included). Never charged, added to stock at zero cost.">
+                      Free 🎁 <span className="font-normal text-muted-foreground">ctn + pcs</span>
                     </th>
                   )}
-                  {kind === "grn" && <th className="w-24">Rejected pcs</th>}
-                  {(showRate || kind === "stock_adjustment") && <th className="w-28">Rate / pc</th>}
-                  {(kind === "grn" || kind === "stock_adjustment") && <th>Batch / Expiry</th>}
+                  {kind === "grn" && <th className="w-24 whitespace-nowrap">Rejected pcs</th>}
+                  {(showRate || kind === "stock_adjustment") && <th className="w-28 whitespace-nowrap">{rateLabel(kind)}</th>}
+                  {(kind === "grn" || kind === "stock_adjustment" || poBatchCol) && <th>Batch / Expiry</th>}
                   {kind === "sales_return" && <th>Condition</th>}
                   <th className="num">Qty</th>
                   {showRate && <th className="num">Amount</th>}
@@ -783,7 +793,7 @@ export function DocForm({
                       <td className="pt-3.5 text-xs tabular-nums text-muted-foreground">{idx + 1}</td>
                       <td>
                         <select
-                          className="input"
+                          className="input min-w-56"
                           value={l.itemId}
                           disabled={lockedItem}
                           onChange={(e) =>
@@ -822,7 +832,7 @@ export function DocForm({
                       )}
                       <td>
                         <input
-                          className="input text-right tabular-nums"
+                          className="input min-w-16 text-right tabular-nums"
                           inputMode="numeric"
                           placeholder={it && it.pcs_per_carton > 1 ? "0" : "–"}
                           disabled={!it || it.pcs_per_carton <= 1}
@@ -832,7 +842,7 @@ export function DocForm({
                       </td>
                       <td>
                         <input
-                          className="input text-right tabular-nums"
+                          className="input min-w-16 text-right tabular-nums"
                           inputMode="numeric"
                           placeholder="0"
                           value={l.pcs}
@@ -841,14 +851,27 @@ export function DocForm({
                       </td>
                       {hasFree && (
                         <td>
-                          <input
-                            className="input border-emerald-200 bg-emerald-50/40 text-right tabular-nums"
-                            inputMode="numeric"
-                            placeholder="0"
-                            aria-label="Free pieces"
-                            value={l.free}
-                            onChange={(e) => patch(l.key, { free: e.target.value.replace(/\D/g, "") })}
-                          />
+                          <div className="flex gap-1">
+                            <input
+                              className="input min-w-16 border-emerald-200 bg-emerald-50/40 text-right tabular-nums disabled:opacity-50"
+                              inputMode="numeric"
+                              placeholder={it && it.pcs_per_carton > 1 ? "ctn" : "–"}
+                              aria-label="Free cartons"
+                              title="Free cartons"
+                              disabled={!it || it.pcs_per_carton <= 1}
+                              value={l.freeCtn}
+                              onChange={(e) => patch(l.key, { freeCtn: e.target.value.replace(/\D/g, "") })}
+                            />
+                            <input
+                              className="input min-w-16 border-emerald-200 bg-emerald-50/40 text-right tabular-nums"
+                              inputMode="numeric"
+                              placeholder="pcs"
+                              aria-label="Free pieces"
+                              title="Free pieces"
+                              value={l.free}
+                              onChange={(e) => patch(l.key, { free: e.target.value.replace(/\D/g, "") })}
+                            />
+                          </div>
                           {freeOf(l) > 0 && (
                             <div className="mt-1 grid grid-cols-2 overflow-hidden rounded-md border text-[11px] font-medium" role="radiogroup" aria-label="Free pieces are">
                               {(
@@ -876,7 +899,7 @@ export function DocForm({
                       {kind === "grn" && (
                         <td>
                           <input
-                            className="input text-right tabular-nums"
+                            className="input min-w-16 text-right tabular-nums"
                             inputMode="numeric"
                             placeholder="0"
                             value={l.rejected}
@@ -887,7 +910,7 @@ export function DocForm({
                       {(showRate || kind === "stock_adjustment") && (
                         <td>
                           <input
-                            className="input text-right tabular-nums"
+                            className="input min-w-24 text-right tabular-nums"
                             inputMode="decimal"
                             disabled={rep || (kind === "stock_adjustment" && l.dir === "remove")}
                             placeholder={kind === "stock_adjustment" ? "auto" : "0"}
@@ -930,6 +953,19 @@ export function DocForm({
                           )}
                         </td>
                       )}
+                      {poBatchCol && (
+                        <td className="pt-3 text-xs text-muted-foreground">
+                          {it?.has_batch ? (
+                            <span title="Batch no. and expiry come printed on the cartons, so they are entered on the GRN when the goods arrive.">
+                              Enter on GRN
+                              <br />
+                              when goods arrive
+                            </span>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                      )}
                       {kind === "sales_return" && (
                         <td>
                           <select className="input" value={l.condition} onChange={(e) => patch(l.key, { condition: e.target.value as Line["condition"] })}>
@@ -945,15 +981,15 @@ export function DocForm({
                             <div className="text-xs font-semibold text-red-600">free is more than qty</div>
                           ) : l.freeMode === "included" ? (
                             <div className="mt-0.5 text-xs leading-snug">
-                              <div className="font-medium text-emerald-700">incl. {freeOf(l)} free 🎁</div>
-                              <div className="text-muted-foreground">pay for {paidOf(l)}</div>
-                              <div className="border-t font-semibold text-foreground">{stockOf(l)} pcs in stock</div>
+                              <div className="font-medium text-emerald-700">incl. {qtyText(l, freeOf(l))} free 🎁</div>
+                              <div className="text-muted-foreground">pay for {qtyText(l, paidOf(l))}</div>
+                              <div className="border-t font-semibold text-foreground">{qtyText(l, stockOf(l))} in stock</div>
                             </div>
                           ) : (
                             <div className="mt-0.5 text-xs leading-snug">
-                              <div className="text-muted-foreground">{q} paid</div>
-                              <div className="font-medium text-emerald-700">+ {freeOf(l)} free 🎁</div>
-                              <div className="border-t font-semibold text-foreground">= {stockOf(l)} pcs in stock</div>
+                              <div className="text-muted-foreground">{qtyText(l, q)} paid</div>
+                              <div className="font-medium text-emerald-700">+ {qtyText(l, freeOf(l))} free 🎁</div>
+                              <div className="border-t font-semibold text-foreground">= {qtyText(l, stockOf(l))} in stock</div>
                             </div>
                           ))}
                         {short && <div className="text-xs font-normal">not enough stock</div>}
@@ -961,7 +997,7 @@ export function DocForm({
                       {showRate && (
                         <td className="num whitespace-nowrap pt-3.5 font-medium">
                           {amountOf(l) ? fmtMoney(amountOf(l)) : <span className="text-muted-foreground/50">—</span>}
-                          {freeOf(l) > 0 && !freeTooMany(l) && <div className="text-xs font-normal text-muted-foreground">for {paidOf(l)} paid pcs only</div>}
+                          {freeOf(l) > 0 && !freeTooMany(l) && <div className="text-xs font-normal text-muted-foreground">for {qtyText(l, paidOf(l))} paid only</div>}
                         </td>
                       )}
                       {!cfg.fixed && (

@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState, useTransition, type ReactNode } from "react";
 import { assignDeliveriesAction, markInvoiceDeliveredAction, unassignDeliveryAction } from "@/app/delivery-actions";
 import { timeAgo } from "@/lib/activity-meta";
-import { DELIVERY_LABEL, DELIVERY_TONE, isOpenDelivery, MAN_STATE } from "@/lib/delivery-meta";
+import { DELIVERY_LABEL, DELIVERY_TONE, isOpenDelivery, MAN_STATE, SHORT_REASONS } from "@/lib/delivery-meta";
 import { docHref, fmtMoney } from "@/lib/docs-meta";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -276,7 +276,7 @@ export function DeliveryBoard({ initial }: { initial: AdminDeliveryData }) {
                       {r.completedAt && ` · Done ${hm(r.completedAt)}`}
                     </span>
                   </div>
-                  {r.note && <div className="text-xs text-amber-700">{r.note}</div>}
+                  <StopOutcome r={r} />
                   <dl className="grid grid-cols-3 gap-2 rounded-lg bg-muted/60 px-3 py-2 text-xs">
                     <div>
                       <dt className="text-muted-foreground">Value</dt>
@@ -285,6 +285,7 @@ export function DeliveryBoard({ initial }: { initial: AdminDeliveryData }) {
                     <div>
                       <dt className="text-muted-foreground">Billed</dt>
                       <dd className="font-medium tabular-nums">{r.invoiceId ? fmtMoney(r.billed) : "—"}</dd>
+                      {r.kind === "invoice" && r.returned > 0 && <dd className="text-amber-700">{fmtMoney(r.returned)} returned</dd>}
                     </div>
                     <div>
                       <dt className="text-muted-foreground">Received</dt>
@@ -323,13 +324,17 @@ export function DeliveryBoard({ initial }: { initial: AdminDeliveryData }) {
                       <td>
                         <div className="font-medium text-foreground">{r.customer}</div>
                         <StopRefs r={r} />
-                        {r.note && <div className="mt-0.5 max-w-xs text-xs text-amber-700">{r.note}</div>}
+                        <StopOutcome r={r} />
                       </td>
                       <td>
                         <Badge label={DELIVERY_LABEL[r.status]} tone={DELIVERY_TONE[r.status]} />
                       </td>
                       <td className="num whitespace-nowrap">{fmtMoney(r.planned)}</td>
-                      <td className="num whitespace-nowrap">{r.invoiceId ? fmtMoney(r.billed) : "—"}</td>
+                      <td className="num whitespace-nowrap">
+                        {r.invoiceId ? fmtMoney(r.billed) : "—"}
+                        {r.kind === "invoice" && r.returned > 0 && <div className="text-xs font-normal text-amber-700">− {fmtMoney(r.returned)} returned</div>}
+                        {r.kind === "invoice" && r.returned > 0 && <div className="text-xs font-normal text-muted-foreground">= {fmtMoney(r.billed - r.returned)} to pay</div>}
+                      </td>
                       <td className={cn("num whitespace-nowrap font-medium", r.collected > 0 ? "text-emerald-700" : "text-muted-foreground")}>
                         {r.invoiceId ? fmtMoney(r.collected) : "—"}
                         {r.toReceive > 0 && <div className="text-xs font-normal text-sky-700">not received yet</div>}
@@ -496,6 +501,28 @@ const initials = (name: string) =>
     .join("");
 
 /** "Order · SO-12 · INV-30" links under the shop name. */
+/** What actually happened at a finished stop: delivered pieces, returned pieces and why. */
+function StopOutcome({ r }: { r: Stop }) {
+  if (isOpenDelivery(r.status)) return r.note ? <div className="mt-0.5 max-w-xs text-xs text-amber-700">{r.note}</div> : null;
+  if (!r.lines.length) return r.note ? <div className="mt-0.5 max-w-xs text-xs text-amber-700">{r.note}</div> : null;
+  const planned = r.lines.reduce((t, l) => t + l.planned, 0);
+  const delivered = r.lines.reduce((t, l) => t + l.delivered, 0);
+  const short = r.lines.filter((l) => l.delivered < l.planned);
+  return (
+    <div className="mt-1 max-w-xs space-y-0.5 text-xs">
+      <div className={delivered === planned ? "text-emerald-700" : "text-foreground"}>
+        Delivered {delivered} of {planned} pcs
+      </div>
+      {short.map((l, i) => (
+        <div key={i} className="text-amber-700">
+          {l.planned - l.delivered} pcs {l.item} {r.kind === "invoice" ? "returned" : "not delivered"}
+          {l.reason ? ` — ${SHORT_REASONS[l.reason as keyof typeof SHORT_REASONS] ?? l.reason}` : ""}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function StopRefs({ r }: { r: Stop }) {
   return (
     <div className="text-xs text-muted-foreground">

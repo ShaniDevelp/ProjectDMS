@@ -3,7 +3,8 @@
 import { ArrowLeftIcon, ArrowRightIcon, EyeIcon, Loader2Icon, PaperclipIcon } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useState, type ReactNode } from "react";
-import { DOC_EXTRA_LABEL, DOC_META, docHref, fmtMoney, fmtQty, type DocKind } from "@/lib/docs-meta";
+import { QtyBreakdown } from "./QtyBreakdown";
+import { DOC_EXTRA_LABEL, DOC_META, docHref, fmtMoney, rateLabel, type DocKind } from "@/lib/docs-meta";
 import { toast } from "@/lib/toast";
 import { FileLinks, fileBadge, isImage, PreviewBody, savedView, type Meta, type View } from "./Attachments";
 import { Modal } from "./Modal";
@@ -209,7 +210,7 @@ function DocBody({ kind, doc, onPreview }: { kind: DocKind; doc: Doc; onPreview:
               <tr>
                 <th>Item</th>
                 <th className="num">Qty</th>
-                {doc.lines.some((l) => l.amount !== undefined) && <th className="num">Rate</th>}
+                {doc.lines.some((l) => l.amount !== undefined) && <th className="num">{rateLabel(kind)}</th>}
                 {doc.lines.some((l) => l.amount !== undefined) && <th className="num">Amount</th>}
               </tr>
             </thead>
@@ -219,7 +220,9 @@ function DocBody({ kind, doc, onPreview }: { kind: DocKind; doc: Doc; onPreview:
                   <td>
                     {String(l.item_name)} <span className="text-xs text-muted-foreground">{String(l.item_code ?? "")}</span>
                   </td>
-                  <td className="num whitespace-nowrap">{fmtQty(n(l.qty), n(l.pcs_per_carton) || 1)}</td>
+                  <td className="num whitespace-nowrap">
+                    <QtyBreakdown paid={n(l.qty)} free={kind === "purchase_order" || kind === "grn" ? n(l.free_qty) : 0} ppc={n(l.pcs_per_carton) || 1} totalLabel={kind === "grn" ? "received" : "ordered"} />
+                  </td>
                   {l.amount !== undefined && <td className="num">{fmtMoney(n(l.rate))}</td>}
                   {l.amount !== undefined && <td className="num">{fmtMoney(n(l.amount))}</td>}
                 </tr>

@@ -54,6 +54,24 @@ export const CANCEL_EFFECT: Record<DocKind, string> = {
   stock_adjustment: "The stock change is reversed.",
 };
 
+/** Rate column heading: says whether it is what we pay (buying) or what the shop pays (selling). */
+export function rateLabel(kind: DocKind) {
+  switch (kind) {
+    case "purchase_order":
+    case "grn":
+    case "purchase_bill":
+      return "Buying rate / pc";
+    case "sales_order":
+    case "sales_invoice":
+    case "sales_return":
+      return "Selling rate / pc";
+    case "stock_adjustment":
+      return "Cost rate / pc";
+    default:
+      return "Rate / pc";
+  }
+}
+
 export const isDocKind = (k: string): k is DocKind => (DOC_KINDS as readonly string[]).includes(k);
 
 export const docHref = (kind: DocKind, id?: number | string) => (id ? `/docs/${kind}/${id}` : `/docs/${kind}`);

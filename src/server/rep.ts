@@ -6,7 +6,7 @@ import { db } from "@/db";
 import type { SessionUser } from "./auth/session";
 import { logDoc } from "./activity";
 import { deleteDraft } from "./drafts";
-import { badgeFor } from "./queries";
+import { badgeFor, soProgressSql } from "./queries";
 import { createSalesOrder, submitSalesOrder } from "./selling";
 import { DomainError, today, toNum } from "./util";
 
@@ -77,7 +77,7 @@ export async function repDashboard(sp: number) {
       WHERE i.status = 'submitted' AND c.salesperson_id = ${sp} AND i.due_date < ${d} AND ${openInv} > 0
       ORDER BY i.due_date LIMIT 6`),
     q(sql`SELECT d.id, d.no, d.date::text, d.status, d.closed, d.total, c.name AS party,
-        (SELECT sum(qty) FROM so_lines WHERE so_id = d.id) AS total_qty, (SELECT sum(least(invoiced_qty, qty)) FROM so_lines WHERE so_id = d.id) AS done_qty
+        ${soProgressSql(sql`d.id`)}
       FROM sales_orders d JOIN customers c ON c.id = d.customer_id
       WHERE d.salesperson_id = ${sp} AND d.status <> 'draft' ORDER BY d.id DESC LIMIT 6`),
     q(sql`SELECT c.id, c.name, sum(o.total) AS total, count(*)::int AS orders FROM sales_orders o JOIN customers c ON c.id = o.customer_id
@@ -122,7 +122,7 @@ export type OrderFilter = keyof typeof ORDER_FILTERS;
 
 export async function repOrders(sp: number) {
   const rows = await q(sql`SELECT d.id, d.no, d.date::text, d.status, d.closed, d.total, c.name AS party, c.id AS customer_id,
-      (SELECT sum(qty) FROM so_lines WHERE so_id = d.id) AS total_qty, (SELECT sum(least(invoiced_qty, qty)) FROM so_lines WHERE so_id = d.id) AS done_qty
+      ${soProgressSql(sql`d.id`)}
     FROM sales_orders d JOIN customers c ON c.id = d.customer_id
     WHERE d.salesperson_id = ${sp} AND d.status <> 'draft' ORDER BY d.id DESC LIMIT 300`);
   return rows.map((r) => {
@@ -136,7 +136,7 @@ export async function repOrders(sp: number) {
 /** One of this salesperson's orders, or null (also null for anyone else's order). */
 export async function repOrder(sp: number, id: number) {
   const [head] = await q(sql`SELECT d.id, d.no, d.date::text, d.status, d.closed, d.total, d.remarks, d.submitted_at, c.id AS customer_id, c.name AS party, c.phone,
-      (SELECT sum(qty) FROM so_lines WHERE so_id = d.id) AS total_qty, (SELECT sum(least(invoiced_qty, qty)) FROM so_lines WHERE so_id = d.id) AS done_qty
+      ${soProgressSql(sql`d.id`)}
     FROM sales_orders d JOIN customers c ON c.id = d.customer_id
     WHERE d.id = ${id} AND d.salesperson_id = ${sp} AND d.status <> 'draft'`);
   if (!head) return null;

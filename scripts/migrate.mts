@@ -23,7 +23,17 @@ if (app.username !== admin.username) {
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${role}') THEN
       CREATE ROLE ${role} LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '${pw}';
     ELSE
-      ALTER ROLE ${role} LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '${pw}';
+      -- Managed hosts (Neon) don't let the owner change the SUPERUSER / BYPASSRLS flags: fall back to the
+      -- password only, then to leaving the role as it is. Such a role is created non-superuser anyway.
+      BEGIN
+        ALTER ROLE ${role} LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '${pw}';
+      EXCEPTION WHEN insufficient_privilege THEN
+        BEGIN
+          ALTER ROLE ${role} LOGIN PASSWORD '${pw}';
+        EXCEPTION WHEN insufficient_privilege THEN
+          RAISE NOTICE 'Could not alter role ${role}; leaving it as it is';
+        END;
+      END;
     END IF; END $$`);
   await pool.query(`GRANT CONNECT ON DATABASE "${db}" TO ${role}`);
   await pool.query(`GRANT USAGE ON SCHEMA public TO ${role}`);

@@ -23,7 +23,6 @@ import {
   PanelLeftCloseIcon,
   PanelLeftOpenIcon,
   PlusIcon,
-  ReceiptTextIcon,
   SearchIcon,
   ShoppingCartIcon,
   SlidersHorizontalIcon,
@@ -62,7 +61,6 @@ const NAV: { group: string; links: NavLink[] }[] = [
     group: "Selling",
     links: [
       { href: "/docs/sales_order", label: "Sales Orders", icon: ClipboardListIcon },
-      { href: "/docs/sales_invoice", label: "Sales Invoices", icon: ReceiptTextIcon },
       { href: "/deliveries", label: "Deliveries", icon: TruckIcon, hint: "delivery men live track route assign" },
       { href: "/deliveries/cash", label: "Cash check", icon: HandCoinsIcon, hint: "delivery men cash collected handed in pending automation" },
       { href: "/docs/sales_return", label: "Sales Returns", icon: Undo2Icon },
@@ -111,7 +109,6 @@ const NAV: { group: string; links: NavLink[] }[] = [
 ];
 
 const NEW_MENU: NavLink[] = [
-  { href: "/docs/sales_invoice/new", label: "Sales invoice", icon: ReceiptTextIcon },
   { href: "/docs/sales_order/new", label: "Sales order", icon: ClipboardListIcon },
   { href: "/docs/receipt/new", label: "Receive payment", icon: BanknoteIcon },
   { href: "/docs/purchase_order/new", label: "Purchase order", icon: ShoppingCartIcon },

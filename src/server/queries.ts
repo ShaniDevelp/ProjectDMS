@@ -2,6 +2,7 @@ import "server-only";
 import { sql, type SQL } from "drizzle-orm";
 import { connection } from "next/server";
 import { db } from "@/db";
+import type { InvoicePrintData } from "@/components/InvoicePrint";
 import { invoiceDelivery } from "@/lib/delivery-meta";
 import type { DocKind } from "@/lib/docs-meta";
 import { collectorSalespersonId, toReceiveSql } from "./collector";
@@ -33,6 +34,35 @@ function progressBadge(done: number, total: number, words: [string, string, stri
   return { label: words[2], tone: "green" };
 }
 
+/**
+ * Sales order: invoicing and delivery are separate steps. Invoiced means an invoice exists;
+ * Delivered only once the delivery man has actually delivered (`done_qty` = delivered qty).
+ */
+function salesOrderBadge(r: Row): Badge {
+  const total = n(r.total_qty);
+  const invoiced = n(r.invoiced_total);
+  const delivered = n(r.done_qty);
+  if (total > 0 && delivered >= total) return { label: "Delivered", tone: "green" };
+  if (delivered > 0) return { label: "Partly Delivered", tone: "blue" };
+  if (r.open_del === "out") return { label: "Out for Delivery", tone: "blue" };
+  if (r.open_del === "assigned") return { label: "Assigned to Delivery Man", tone: "blue" };
+  if (total > 0 && invoiced >= total) return { label: "Invoiced", tone: "blue" };
+  if (invoiced > 0) return { label: "Partly Invoiced", tone: "amber" };
+  return { label: "To Invoice", tone: "amber" };
+}
+
+/** Sales order progress columns: qty ordered / invoiced / delivered (net of returns) and the open delivery, if any. */
+export const soProgressSql = (id: SQL) => sql`
+  (SELECT sum(qty) FROM so_lines WHERE so_id = ${id}) AS total_qty,
+  (SELECT sum(least(invoiced_qty, qty)) FROM so_lines WHERE so_id = ${id}) AS invoiced_total,
+  (SELECT coalesce(sum(il.qty - il.returned_qty), 0) FROM invoice_lines il JOIN sales_invoices i ON i.id = il.invoice_id
+    WHERE i.so_id = ${id} AND i.status = 'submitted' AND i.delivered_at IS NOT NULL) AS done_qty,
+  (SELECT coalesce(sum(greatest(sl.qty - coalesce((SELECT sum(il.qty - il.returned_qty) FROM invoice_lines il JOIN sales_invoices i ON i.id = il.invoice_id
+      WHERE il.so_line_id = sl.id AND i.status = 'submitted' AND i.delivered_at IS NOT NULL), 0), 0) * sl.rate), 0) FROM so_lines sl WHERE sl.so_id = ${id}) AS pending_amt,
+  (SELECT x.status FROM deliveries x WHERE x.status IN ('assigned', 'out')
+    AND (x.so_id = ${id} OR x.invoice_id IN (SELECT id FROM sales_invoices WHERE so_id = ${id} AND status = 'submitted'))
+    ORDER BY (x.status = 'out') DESC, x.id DESC LIMIT 1) AS open_del`;
+
 function payBadge(total: number, open: number, due: string | null): Badge {
   if (open <= 0) return { label: total > 0 ? "Paid" : "Settled", tone: "green" };
   if (due && due < today()) return { label: "Overdue", tone: "red" };
@@ -48,9 +78,15 @@ export function badgeFor(kind: DocKind, r: Row): Badge {
     case "purchase_order":
       return progressBadge(n(r.done_qty), n(r.total_qty), ["To Receive", "Partly Received", "Received"]);
     case "sales_order":
-      return progressBadge(n(r.done_qty), n(r.total_qty), ["To Deliver", "Partly Delivered", "Delivered"]);
+      return salesOrderBadge(r);
     case "grn":
       return progressBadge(n(r.done_qty), n(r.total_qty), ["To Bill", "Partly Billed", "Billed"]);
+    case "receipt":
+      return { label: "Received", tone: "green" };
+    case "sales_return": {
+      // A submitted return is accepted: the customer is credited. What happened to the goods is its own column.
+      return { label: "Credit issued", tone: "green" };
+    }
     case "sales_invoice": {
       // Nothing received yet = "Pending" (the delivery man records what the shop pays).
       const b = payBadge(n(r.total), n(r.open), (r.due_date as string) ?? null);
@@ -67,10 +103,9 @@ export function badgeFor(kind: DocKind, r: Row): Badge {
 
 const LIST_SQL: Record<DocKind, SQL> = {
   sales_order: sql`SELECT d.id, c.id AS party_id, d.salesperson_id AS rep_id, d.no, d.date::text, d.status, d.closed, d.total, c.name AS party, sp.name AS extra,
-      (SELECT sum(qty) FROM so_lines WHERE so_id = d.id) AS total_qty, (SELECT sum(least(invoiced_qty, qty)) FROM so_lines WHERE so_id = d.id) AS done_qty,
-      (SELECT coalesce(sum(greatest(qty - invoiced_qty, 0) * rate), 0) FROM so_lines WHERE so_id = d.id) AS pending_amt
+      ${soProgressSql(sql`d.id`)}
     FROM sales_orders d JOIN customers c ON c.id = d.customer_id LEFT JOIN salespersons sp ON sp.id = d.salesperson_id`,
-  sales_invoice: sql`SELECT d.id, c.id AS party_id, d.salesperson_id AS rep_id, d.no, d.date::text, d.status, d.total, d.due_date::text, d.paid_now, d.paid_method, c.name AS party, sp.name AS extra,
+  sales_invoice: sql`SELECT d.id, d.so_id, c.id AS party_id, d.salesperson_id AS rep_id, d.no, d.date::text, d.status, d.total, d.due_date::text, d.paid_now, d.paid_method, c.name AS party, sp.name AS extra,
       (SELECT coalesce(sum(amount),0) FROM party_ledger WHERE against_type='sales_invoice' AND against_id=d.id) AS open,
       (d.delivered_at IS NOT NULL) AS delivered,
       ${toReceiveSql(sql`d.id`)} AS to_receive,
@@ -78,10 +113,15 @@ const LIST_SQL: Record<DocKind, SQL> = {
       (SELECT x.status FROM deliveries x WHERE x.invoice_id = d.id AND x.status <> 'cancelled' ORDER BY x.id DESC LIMIT 1) AS del_status,
       (SELECT u.name FROM users u WHERE u.id = (SELECT x.assigned_to FROM deliveries x WHERE x.invoice_id = d.id AND x.status IN ('assigned', 'out') ORDER BY x.id DESC LIMIT 1)) AS del_man
     FROM sales_invoices d JOIN customers c ON c.id = d.customer_id LEFT JOIN salespersons sp ON sp.id = d.salesperson_id`,
-  sales_return: sql`SELECT d.id, c.id AS party_id, d.no, d.date::text, d.status, d.total, c.name AS party, i.no AS extra
+  sales_return: sql`SELECT d.id, c.id AS party_id, d.no, d.date::text, d.status, d.total, c.name AS party, i.no AS extra, d.reason AS return_reason,
+      (SELECT string_agg(rl.qty || ' × ' || it.name, ', ' ORDER BY rl.id) FROM return_lines rl JOIN items it ON it.id = rl.item_id WHERE rl.return_id = d.id) AS return_items,
+      (SELECT count(*)::int FROM return_lines rl WHERE rl.return_id = d.id AND rl.condition = 'good') AS good_lines,
+      (SELECT count(*)::int FROM return_lines rl WHERE rl.return_id = d.id AND rl.condition = 'damaged') AS damaged_lines
     FROM sales_returns d JOIN customers c ON c.id = d.customer_id JOIN sales_invoices i ON i.id = d.invoice_id`,
-  receipt: sql`SELECT d.id, c.id AS party_id, d.salesperson_id AS rep_id, d.no, d.date::text, d.status, d.amount AS total, c.name AS party, d.method AS extra
-    FROM receipts d JOIN customers c ON c.id = d.customer_id`,
+  receipt: sql`SELECT d.id, c.id AS party_id, d.salesperson_id AS rep_id, d.no, d.date::text, d.status, d.amount AS total, c.name AS party, d.method AS extra,
+      d.reference AS receipt_ref, sp.name AS receipt_by,
+      (SELECT json_agg(json_build_object('id', i.id, 'no', i.no, 'amount', a.amount) ORDER BY a.id) FROM receipt_allocations a JOIN sales_invoices i ON i.id = a.invoice_id WHERE a.receipt_id = d.id) AS against_json
+    FROM receipts d JOIN customers c ON c.id = d.customer_id LEFT JOIN salespersons sp ON sp.id = d.salesperson_id`,
   purchase_order: sql`SELECT d.id, s.id AS party_id, d.no, d.date::text, d.status, d.closed, d.total, s.name AS party, w.name AS extra,
       (SELECT sum(qty) FROM po_lines WHERE po_id = d.id) AS total_qty, (SELECT sum(least(received_qty, qty)) FROM po_lines WHERE po_id = d.id) AS done_qty,
       (SELECT coalesce(sum(greatest(qty - received_qty, 0) * rate), 0) FROM po_lines WHERE po_id = d.id) AS pending_amt
@@ -104,11 +144,24 @@ const LIST_SQL: Record<DocKind, SQL> = {
 export async function listDocs(kind: DocKind) {
   const rows = await q(sql`SELECT x.*, (SELECT count(*)::int FROM attachments a WHERE a.doc_kind = ${kind} AND a.doc_id = x.id) AS files
     FROM (${LIST_SQL[kind]}) x ORDER BY x.id DESC`);
+  // Submitted returns, so invoices and orders can show "something came back" with a link.
+  const returnsByInvoice = new Map<number, { id: number; no: string; total: number }[]>();
+  const returnsBySo = new Map<number, { id: number; no: string; total: number }[]>();
+  if (kind === "sales_invoice" || kind === "sales_order") {
+    const rets = await q(sql`SELECT sr.id, sr.no, sr.total, sr.invoice_id, i.so_id FROM sales_returns sr JOIN sales_invoices i ON i.id = sr.invoice_id
+      WHERE sr.status = 'submitted' ORDER BY sr.id`);
+    for (const x of rets) {
+      const item = { id: Number(x.id), no: String(x.no), total: n(x.total) };
+      returnsByInvoice.set(Number(x.invoice_id), [...(returnsByInvoice.get(Number(x.invoice_id)) ?? []), item]);
+      if (x.so_id !== null) returnsBySo.set(Number(x.so_id), [...(returnsBySo.get(Number(x.so_id)) ?? []), item]);
+    }
+  }
   return rows.map((r) => ({
     id: Number(r.id),
     no: String(r.no),
     date: String(r.date),
     party: String(r.party ?? ""),
+    soId: r.so_id === undefined || r.so_id === null ? null : Number(r.so_id),
     partyId: r.party_id === undefined || r.party_id === null ? null : Number(r.party_id),
     repId: r.rep_id === undefined || r.rep_id === null ? null : Number(r.rep_id),
     extra: (r.extra as string | null) ?? null,
@@ -119,9 +172,21 @@ export async function listDocs(kind: DocKind) {
     dueDate: (r.due_date as string | null | undefined) ?? null,
     totalQty: r.total_qty === undefined ? null : n(r.total_qty),
     doneQty: r.done_qty === undefined ? null : n(r.done_qty),
+    /** Sales orders only: qty already on an invoice (what "Create Invoice" still has to cover). */
+    invoicedQty: r.invoiced_total === undefined ? null : n(r.invoiced_total),
     pendingAmt: r.pending_amt === undefined ? null : n(r.pending_amt),
     files: Number(r.files ?? 0),
     badge: badgeFor(kind, r),
+    /** Submitted sales returns against this invoice / order. */
+    returns: (kind === "sales_invoice" ? returnsByInvoice : kind === "sales_order" ? returnsBySo : new Map<number, { id: number; no: string; total: number }[]>()).get(Number(r.id)) ?? [],
+    /** Sales returns only: what came back, why, and where the goods went. */
+    /** Receipts only: reference no., who collected, and the invoices it paid (none = money on account). */
+    receiptRef: (r.receipt_ref as string | null | undefined) ?? null,
+    receiptBy: (r.receipt_by as string | null | undefined) ?? null,
+    against: ((r.against_json as { id: number; no: string; amount: number }[] | null | undefined) ?? []).map((a) => ({ id: Number(a.id), no: String(a.no), amount: Number(a.amount) })),
+    returnItems: (r.return_items as string | null | undefined) ?? null,
+    returnReason: (r.return_reason as string | null | undefined) ?? null,
+    returnStock: r.good_lines === undefined ? null : n(r.good_lines) > 0 && n(r.damaged_lines) > 0 ? "mixed" : n(r.damaged_lines) > 0 ? "damaged" : "good",
     /** Sales invoices only: has the goods reached the shop, and who has them now. */
     toReceive: r.to_receive === undefined ? 0 : n(r.to_receive),
     collectedBy: (r.col_man as string | null | undefined) ?? null,
@@ -151,6 +216,12 @@ export async function getDoc(kind: DocKind, id: number) {
   let related: Related[] = [];
   let allocations: Row[] = [];
   const itemCols = sql`it.name AS item_name, it.code AS item_code, it.pcs_per_carton, it.has_batch`;
+  /** "B-123 (exp 2027-03-31)": the batch no. with its expiry, from the batch row or (drafts) the line itself. */
+  const batchWithExpiry = sql`CASE WHEN coalesce(b.batch_no, l.batch_no) IS NULL THEN NULL
+      ELSE coalesce(b.batch_no, l.batch_no) || coalesce(' (exp ' || coalesce(b.expiry_date, l.expiry_date) || ')', '') END AS batch`;
+  /** Same, for lines that only point at a batch row. */
+  const batchRowWithExpiry = sql`CASE WHEN b.batch_no IS NULL THEN NULL
+      ELSE b.batch_no || coalesce(' (exp ' || b.expiry_date || ')', '') END AS batch`;
 
   switch (kind) {
     case "purchase_order":
@@ -160,7 +231,7 @@ export async function getDoc(kind: DocKind, id: number) {
       related = await q(sql`SELECT 'grn' AS kind, id, no, status FROM grns WHERE po_id = ${id} ORDER BY id`);
       break;
     case "grn":
-      lines = await q(sql`SELECT l.*, ${itemCols}, b.batch_no AS batch FROM grn_lines l JOIN items it ON it.id = l.item_id
+      lines = await q(sql`SELECT l.*, ${itemCols}, ${batchWithExpiry} FROM grn_lines l JOIN items it ON it.id = l.item_id
         LEFT JOIN batches b ON b.id = l.batch_id WHERE l.grn_id = ${id} ORDER BY l.id`);
       related = await q(sql`
         SELECT 'purchase_order' AS kind, p.id, p.no, p.status FROM grns g JOIN purchase_orders p ON p.id = g.po_id WHERE g.id = ${id}
@@ -201,11 +272,11 @@ export async function getDoc(kind: DocKind, id: number) {
         JOIN sales_invoices i ON i.id = a.invoice_id WHERE a.receipt_id = ${id} ORDER BY a.id`);
       break;
     case "stock_transfer":
-      lines = await q(sql`SELECT l.*, ${itemCols}, b.batch_no AS batch FROM transfer_lines l JOIN items it ON it.id = l.item_id
+      lines = await q(sql`SELECT l.*, ${itemCols}, ${batchRowWithExpiry} FROM transfer_lines l JOIN items it ON it.id = l.item_id
         LEFT JOIN batches b ON b.id = l.batch_id WHERE l.transfer_id = ${id} ORDER BY l.id`);
       break;
     case "stock_adjustment":
-      lines = await q(sql`SELECT l.*, l.qty_change AS qty, ${itemCols}, coalesce(b.batch_no, l.batch_no) AS batch FROM adjustment_lines l
+      lines = await q(sql`SELECT l.*, l.qty_change AS qty, ${itemCols}, ${batchWithExpiry} FROM adjustment_lines l
         JOIN items it ON it.id = l.item_id LEFT JOIN batches b ON b.id = l.batch_id WHERE l.adjustment_id = ${id} ORDER BY l.id`);
       break;
   }
@@ -560,17 +631,56 @@ export async function arAging() {
     GROUP BY c.id, t.name, sp.name ORDER BY total DESC`);
 }
 
-export async function salesBySalesperson(from: string, to: string) {
+export type SalesFilter = { customerIds?: number[]; salespersonIds?: number[] };
+/** " AND col IN (1, 2)" when the list has ids, else nothing. */
+const inIds = (col: SQL, ids?: number[]) => (ids?.length ? sql` AND ${col} IN (${sql.join(ids.map((x) => sql`${x}`), sql`, `)})` : sql``);
+
+export async function salesBySalesperson(from: string, to: string, f: SalesFilter = {}) {
+  const cust = (col: SQL) => inIds(col, f.customerIds);
+  const rep = (col: SQL) => inIds(col, f.salespersonIds);
   return q(sql`
     SELECT i.salesperson_id, coalesce(sp.name, '(none)') AS salesperson, count(DISTINCT i.id)::int AS invoices, count(DISTINCT i.customer_id)::int AS shops,
       sum(i.total) AS sales, sum(i.cost) AS cost, sum(i.total) - sum(i.cost) AS margin,
       coalesce((SELECT sum(r.total) FROM sales_returns r JOIN sales_invoices ii ON ii.id = r.invoice_id
-        WHERE r.status='submitted' AND r.date BETWEEN ${from}::date AND ${to}::date AND ii.salesperson_id IS NOT DISTINCT FROM i.salesperson_id), 0) AS returns,
+        WHERE r.status='submitted' AND r.date BETWEEN ${from}::date AND ${to}::date AND ii.salesperson_id IS NOT DISTINCT FROM i.salesperson_id${cust(sql`r.customer_id`)}), 0) AS returns,
       coalesce((SELECT sum(rc.amount) FROM receipts rc WHERE rc.status='submitted' AND rc.date BETWEEN ${from}::date AND ${to}::date
-        AND rc.salesperson_id IS NOT DISTINCT FROM i.salesperson_id), 0) AS collected
+        AND rc.salesperson_id IS NOT DISTINCT FROM i.salesperson_id${cust(sql`rc.customer_id`)}), 0) AS collected
     FROM sales_invoices i LEFT JOIN salespersons sp ON sp.id = i.salesperson_id
-    WHERE i.status='submitted' AND i.date BETWEEN ${from}::date AND ${to}::date
+    WHERE i.status='submitted' AND i.date BETWEEN ${from}::date AND ${to}::date${cust(sql`i.customer_id`)}${rep(sql`i.salesperson_id`)}
     GROUP BY i.salesperson_id, sp.name ORDER BY sales DESC`);
+}
+
+/** Sales report: every invoice in the period with its shop, order, delivery, returns and payment state. */
+export async function salesInvoicesReport(from: string, to: string, f: SalesFilter = {}) {
+  const rows = await q(sql`
+    SELECT i.id, i.no, i.date::text, i.status, i.total, i.cost, i.due_date::text, i.paid_now,
+      c.id AS customer_id, c.name AS customer, sp.id AS salesperson_id, sp.name AS salesperson,
+      so.id AS so_id, so.no AS so_no, so.date::text AS so_date,
+      (SELECT count(*)::int FROM so_lines x WHERE x.so_id = so.id) AS so_items,
+      (SELECT coalesce(sum(x.qty), 0)::int FROM so_lines x WHERE x.so_id = so.id) AS so_pcs,
+      (SELECT count(*)::int FROM invoice_lines x WHERE x.invoice_id = i.id) AS inv_items,
+      (SELECT coalesce(sum(x.qty), 0)::int FROM invoice_lines x WHERE x.invoice_id = i.id) AS inv_pcs,
+      (i.delivered_at IS NOT NULL) AS delivered, i.delivered_at::date::text AS delivered_on,
+      (SELECT x.status FROM deliveries x WHERE x.invoice_id = i.id AND x.status <> 'cancelled' ORDER BY x.id DESC LIMIT 1) AS del_status,
+      (SELECT u.name FROM deliveries x JOIN users u ON u.id = x.assigned_to WHERE x.invoice_id = i.id AND x.status <> 'cancelled' ORDER BY x.id DESC LIMIT 1) AS del_man,
+      coalesce((SELECT sum(r.total) FROM sales_returns r WHERE r.invoice_id = i.id AND r.status = 'submitted'), 0) AS returns,
+      (SELECT count(*)::int FROM sales_returns r WHERE r.invoice_id = i.id AND r.status = 'submitted') AS return_count,
+      (SELECT coalesce(sum(amount), 0) FROM party_ledger WHERE against_type = 'sales_invoice' AND against_id = i.id) AS open
+    FROM sales_invoices i JOIN customers c ON c.id = i.customer_id
+      LEFT JOIN salespersons sp ON sp.id = i.salesperson_id LEFT JOIN sales_orders so ON so.id = i.so_id
+    WHERE i.status IN ('submitted', 'cancelled') AND i.date BETWEEN ${from}::date AND ${to}::date
+      ${inIds(sql`i.customer_id`, f.customerIds)}${inIds(sql`i.salesperson_id`, f.salespersonIds)}
+    ORDER BY i.date DESC, i.id DESC`);
+  return rows;
+}
+
+/** Choices for the sales report's customer / salesperson filters. */
+export async function salesReportChoices() {
+  const [customers, salespersons] = await Promise.all([
+    q<{ id: number; name: string }>(sql`SELECT id, name FROM customers ORDER BY name`),
+    q<{ id: number; name: string }>(sql`SELECT id, name FROM salespersons ORDER BY name`),
+  ]);
+  return { customers, salespersons };
 }
 
 export async function customerStatement(customerId: number) {
@@ -774,4 +884,27 @@ export async function mastersList(kind: string) {
     default:
       return [];
   }
+}
+
+/** The paper copy of one submitted/draft invoice (what the print layout needs), built from `getDoc("sales_invoice", id)`. */
+export async function invoicePrintData(doc: NonNullable<Awaited<ReturnType<typeof getDoc>>>, business: string): Promise<InvoicePrintData> {
+  const { head, lines, related } = doc;
+  const contact = await customerContact(Number(head.party_id));
+  const so = related.find((r) => r.kind === "sales_order");
+  return {
+    business,
+    no: String(head.no),
+    date: String(head.date),
+    dueDate: head.due_date ? String(head.due_date) : null,
+    status: String(head.status),
+    paymentLabel: String(head.badge?.label ?? ""),
+    customer: contact ?? { name: String(head.party), owner: null, phone: null, address: null },
+    salesperson: head.extra ? String(head.extra) : null,
+    orderNo: so ? String(so.no) : null,
+    lines: lines.map((l) => ({ item: String(l.item_name), code: String(l.item_code), ppc: n(l.pcs_per_carton) || 1, qty: n(l.qty), rate: n(l.rate), amount: n(l.amount) })),
+    total: n(head.total),
+    paid: Math.max(0, n(head.total) - n(head.open)),
+    due: n(head.open),
+    remarks: head.remarks ? String(head.remarks) : null,
+  };
 }

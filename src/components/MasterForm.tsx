@@ -1,6 +1,7 @@
 "use client";
 
 import { CheckIcon } from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Fragment, useState, useTransition } from "react";
 import { saveMasterAction } from "@/app/actions";
@@ -78,7 +79,12 @@ function fields(
           type: "number",
           hint: "Low-stock alert below this",
         },
-        { k: "hasBatch", label: "Track batch & expiry", type: "bool" },
+        {
+          k: "hasBatch",
+          label: "Track batch & expiry",
+          type: "bool",
+          hint: "Batch no. and expiry are entered when receiving stock (GRN). Sales take the soonest-expiring batch first. See them in Stock report → Batches by expiry.",
+        },
         { k: "active", label: "Active", type: "bool" },
       ];
     case "customers":
@@ -308,18 +314,43 @@ export function MasterForm({
           >
             {f.type === "bool" ? (
               // Only the box toggles; the text is a plain caption (still announced via aria-labelledby).
-              <div className="flex items-center gap-2.5 rounded-lg border bg-muted/30 px-3 py-2.5 text-sm">
-                <Checkbox
-                  className="cursor-pointer bg-card"
-                  aria-labelledby={`mf-${kind}-${f.k}`}
-                  checked={Boolean(v[f.k])}
-                  onCheckedChange={(c) =>
-                    setV((s) => ({ ...s, [f.k]: c === true }))
-                  }
-                />
-                <span id={`mf-${kind}-${f.k}`} className="select-none font-medium">
-                  {f.label}
-                </span>
+              <div className="rounded-lg border bg-muted/30 px-3 py-2.5 text-sm">
+                <div className="flex items-center gap-2.5">
+                  <Checkbox
+                    className="cursor-pointer bg-card"
+                    aria-labelledby={`mf-${kind}-${f.k}`}
+                    aria-describedby={f.hint ? `mf-${kind}-${f.k}-hint` : undefined}
+                    checked={Boolean(v[f.k])}
+                    onCheckedChange={(c) =>
+                      setV((s) => ({ ...s, [f.k]: c === true }))
+                    }
+                  />
+                  <span id={`mf-${kind}-${f.k}`} className="select-none font-medium">
+                    {f.label}
+                  </span>
+                  {/* Saved batch-tracked item: jump straight to its batches. */}
+                  {kind === "items" &&
+                    f.k === "hasBatch" &&
+                    editId &&
+                    Boolean(initial?.hasBatch) &&
+                    Boolean(v.hasBatch) &&
+                    Boolean(initial?.code) && (
+                      <Link
+                        href={`/reports/stock?q=${encodeURIComponent(String(initial?.code))}#batches`}
+                        className="ml-auto text-xs font-medium text-sky-700 hover:underline"
+                      >
+                        View batches →
+                      </Link>
+                    )}
+                </div>
+                {f.hint && (
+                  <div
+                    id={`mf-${kind}-${f.k}-hint`}
+                    className="mt-1 pl-[26px] text-xs text-muted-foreground"
+                  >
+                    {f.hint}
+                  </div>
+                )}
               </div>
             ) : (
               <>

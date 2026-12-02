@@ -9,6 +9,7 @@ import { CANCEL_EFFECT, DOC_META, docHref, type DocKind } from "@/lib/docs-meta"
 import { toast } from "@/lib/toast";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { flashHref } from "./Flash";
+import { PrintInvoicesButton } from "./PrintInvoices";
 
 export type NextStep = { kind: DocKind; label: string };
 type Command = "submit" | "cancel" | "delete" | "close" | "reopen";
@@ -46,7 +47,7 @@ export function useDocCommand(kind: DocKind, id: number, no: string, returnTo: "
         reopen: `${no} reopened.`,
       };
       const target = cmd === "delete" || returnTo === "list" ? docHref(kind) : docHref(kind, id);
-      router.replace(flashHref(target, msg[cmd]), { scroll: false });
+      router.replace(flashHref(target, res.warning ? `${msg[cmd]} ${res.warning}` : msg[cmd]), { scroll: false });
       router.refresh();
     });
 
@@ -164,7 +165,8 @@ export function DocActions({
           {closed ? "Reopen" : "Close (stop delivery)"}
         </button>
       )}
-      {status === "submitted" && printable && (
+      {status === "submitted" && printable && kind === "sales_invoice" && <PrintInvoicesButton ids={[id]} />}
+      {status === "submitted" && printable && kind !== "sales_invoice" && (
         <button className="btn" onClick={() => window.print()}>
           <PrinterIcon />
           Print

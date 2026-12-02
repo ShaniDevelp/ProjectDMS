@@ -30,6 +30,8 @@ import {
   invoiceOutstanding,
   submitReceipt,
   submitSalesInvoice,
+  billSalesOrder,
+  submitAndInvoiceSalesOrder,
   submitSalesOrder,
   submitSalesReturn,
 } from "@/server/selling";
@@ -136,6 +138,43 @@ describe("procurement", () => {
 });
 
 describe("selling", () => {
+  it("confirming an order bills it in full; short stock leaves it confirmed but unbilled", async () => {
+    await receive(s.tea.id, 10, 2500);
+    const so = await createSalesOrder({ customerId: s.shop.id, warehouseId: s.godown.id, lines: [{ itemId: s.tea.id, qty: 6, rate: 2800 }] });
+    const res = await submitAndInvoiceSalesOrder(so.id);
+    expect(res.invoice).toBeTruthy();
+    expect(res.invoiceError).toBeUndefined();
+    const [sl] = await db.select().from(soLines).where(eq(soLines.soId, so.id));
+    expect(sl.invoicedQty).toBe(6);
+    expect((await balance(s.tea.id, s.godown.id)).qty).toBe(4);
+    expect(await invoiceOutstanding(res.invoice!.id)).toBe(16800);
+
+    // Only 4 left: the order confirms, the invoice is not made, no stray draft remains.
+    const so2 = await createSalesOrder({ customerId: s.shop.id, warehouseId: s.godown.id, lines: [{ itemId: s.tea.id, qty: 9, rate: 2800 }] });
+    const res2 = await submitAndInvoiceSalesOrder(so2.id);
+    expect(res2.invoice).toBeUndefined();
+    expect(res2.invoiceError).toMatch(/Not enough stock/);
+    const drafts = await db.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM sales_invoices WHERE status = 'draft'`);
+    expect(drafts.rows[0].n).toBe(0);
+    const [o2] = await db.execute<{ status: string }>(sql`SELECT status FROM sales_orders WHERE id = ${so2.id}`).then((r) => r.rows);
+    expect(o2.status).toBe("submitted");
+  });
+
+  it("billSalesOrder bills only what is left on a part-invoiced order, and refuses a fully invoiced one", async () => {
+    await receive(s.tea.id, 20, 900);
+    const so = await createSalesOrder({ customerId: s.shop.id, warehouseId: s.godown.id, lines: [{ itemId: s.tea.id, qty: 10, rate: 1000 }] });
+    await submitSalesOrder(so.id);
+    const [sl] = await db.select().from(soLines).where(eq(soLines.soId, so.id));
+    const part = await createSalesInvoice({ customerId: s.shop.id, soId: so.id, warehouseId: s.godown.id, lines: [{ soLineId: sl.id, itemId: s.tea.id, qty: 4, rate: 1000 }] });
+    await submitSalesInvoice(part.id);
+
+    const rest = await billSalesOrder(so.id);
+    expect(rest.invoiceError).toBeUndefined();
+    expect(await invoiceOutstanding(rest.invoice!.id)).toBe(6000); // the other 6 pcs
+    expect((await db.select().from(soLines).where(eq(soLines.id, sl.id)))[0].invoicedQty).toBe(10);
+    expect((await billSalesOrder(so.id)).invoiceError).toMatch(/already fully invoiced/);
+  });
+
   it("SO → partial invoice with FEFO batches, cost at valuation, SO invoiced qty", async () => {
     await receive(s.oil.id, 10, 2500, "LATE", addDays(today(), 90));
     await receive(s.oil.id, 10, 2500, "EARLY", addDays(today(), 30));

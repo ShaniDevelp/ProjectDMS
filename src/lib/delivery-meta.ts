@@ -62,3 +62,19 @@ export function invoiceDelivery(delivered: boolean, last: string | null): Invoic
   if (delivered) return last === "partial" ? "partial" : "delivered";
   return "not_delivered";
 }
+
+/** Header reason on a sales return. */
+export const RETURN_REASON_LABEL: Record<string, string> = {
+  unsold: "Shop did not take it",
+  damaged: "Damaged",
+  expired: "Expired",
+  wrong_item: "Wrong or extra item",
+  other: "Other",
+};
+
+/** What happened to returned goods. */
+export const RETURN_STOCK_LABEL = {
+  good: { label: "Back in stock", tone: "green" },
+  damaged: { label: "Damaged, not restocked", tone: "amber" },
+  mixed: { label: "Part restocked, part damaged", tone: "amber" },
+} as const;

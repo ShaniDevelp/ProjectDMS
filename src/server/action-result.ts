@@ -3,7 +3,7 @@ import { AuthError } from "@/server/auth/dal";
 import { DomainError } from "@/server/util";
 
 /** On failure, `id` is set when a draft was saved but could not be submitted. */
-export type ActionResult = { ok: true; id?: number } | { ok: false; error: string; id?: number };
+export type ActionResult = { ok: true; id?: number; warning?: string } | { ok: false; error: string; id?: number };
 
 /** Turn anything a server action can throw into a message that is safe to show. */
 export function toError(e: unknown): ActionResult {

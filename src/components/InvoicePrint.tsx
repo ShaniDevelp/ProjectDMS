@@ -33,10 +33,10 @@ function Logo({ size = 22 }: { size?: number }) {
  * The paper invoice. Only shown when printing (the screen keeps its normal page). No links, no buttons, no menus:
  * business name on top, who it is for, the items, the money, signatures, and a small "Powered by DMS" mark.
  */
-export function InvoicePrint({ d }: { d: InvoicePrintData }) {
+export function InvoicePrint({ d, preview = false }: { d: InvoicePrintData; /** Also show the sheet on screen (the print page), not only when printing. */ preview?: boolean }) {
   const stamp = d.status === "cancelled" ? "CANCELLED" : d.status === "draft" ? "DRAFT" : null;
   return (
-    <div className="invoice-sheet relative hidden bg-white text-[12px] leading-relaxed text-slate-900 print:flex print:flex-col">
+    <div className={`invoice-sheet relative bg-white text-[12px] leading-relaxed text-slate-900 print:flex print:flex-col ${preview ? "mx-auto flex w-[210mm] max-w-full flex-col rounded-md border shadow-md print:w-auto print:rounded-none print:border-0 print:shadow-none" : "hidden"}`}>
       {stamp && (
         <div aria-hidden className="pointer-events-none absolute inset-0 flex items-center justify-center">
           <span className="-rotate-12 text-8xl font-black tracking-widest text-slate-200">{stamp}</span>

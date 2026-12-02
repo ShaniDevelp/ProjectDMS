@@ -9,7 +9,7 @@ import { markMineRead, myNotifications } from "@/server/notify";
 import { latestActivity } from "@/server/activity";
 import { adminDeliveryData, board, myStop, myStops, readyInvoices, readyOrders } from "@/server/delivery";
 import { listDocs, prefill } from "@/server/queries";
-import { createReceipt, invoiceOutstanding, submitReceipt } from "@/server/selling";
+import { createReceipt, createSalesOrder, invoiceOutstanding, submitReceipt, submitSalesOrder } from "@/server/selling";
 import { closeDb, makeUser, resetDb, seedBasics, tokenFor } from "./helpers";
 
 const jar = vi.hoisted(() => ({ token: undefined as string | undefined }));
@@ -35,15 +35,12 @@ const ok = <T extends { ok: boolean }>(r: T) => {
   return r;
 };
 
+/** An order booked in the field (salesperson): confirmed but not invoiced, so it can go out as an "order" stop. */
 async function bookOrder(qty = 12) {
   as(admin);
-  const r = await createDocAction(
-    "sales_order",
-    { customerId: String(s.shop.id), salespersonId: String(s.ali.id), warehouseId: String(s.godown.id), lines: [{ itemId: String(s.tea.id), qty, rate: "1000" }] },
-    true,
-  );
-  expect(r.ok).toBe(true);
-  return r.ok ? r.id! : 0;
+  const so = await createSalesOrder({ customerId: s.shop.id, salespersonId: s.ali.id, warehouseId: s.godown.id, lines: [{ itemId: s.tea.id, qty, rate: 1000 }] });
+  await submitSalesOrder(so.id);
+  return so.id;
 }
 
 /** Hand `so` to Joe and return his stop. */
@@ -575,5 +572,21 @@ describe("payment status of an invoice", () => {
     const rc = await createReceipt({ customerId: (await db.select().from(salesInvoices))[0].customerId, amount: 4000, method: "cash", allocations: [{ invoiceId: inv, amount: 4000 }] });
     await submitReceipt(rc.id);
     expect(await label()).toBe("Partly Paid");
+  });
+});
+
+describe("orders booked by the admin are billed at once", () => {
+  it("confirming a new order makes its invoice; the order then waits for a delivery man", async () => {
+    as(admin);
+    const r = await createDocAction(
+      "sales_order",
+      { customerId: String(s.shop.id), salespersonId: String(s.ali.id), warehouseId: String(s.godown.id), lines: [{ itemId: String(s.tea.id), qty: 5, rate: "1000" }] },
+      true,
+    );
+    expect(r.ok && !r.warning).toBe(true);
+    const [inv] = await db.select().from(salesInvoices).where(eq(salesInvoices.soId, r.ok ? r.id! : 0));
+    expect(inv.status).toBe("submitted");
+    expect(Number(inv.total)).toBe(5000);
+    expect((await readyInvoices()).some((x) => x.id === inv.id)).toBe(true);
   });
 });

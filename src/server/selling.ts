@@ -15,6 +15,7 @@ import {
   soLines,
   stockLedger,
 } from "@/db/schema";
+import { deleteDraft } from "./drafts";
 import { autoAllocate, checkAllocations, openDocs } from "./allocation";
 import { nextNo, SERIES } from "./numbering";
 import { outstanding, partyBalance, postParty, reverseParty } from "./party";
@@ -127,6 +128,45 @@ export async function createSalesOrder(input: unknown) {
     await tx.insert(soLines).values(lines.map((l) => ({ soId: so.id, itemId: l.itemId, qty: l.qty, rate: r(l.rate), amount: m(l.amount) })));
     return so;
   });
+}
+
+/**
+ * Confirm an order and bill it in full straight away (stock leaves, the shop owes the money), so nobody has to
+ * make the invoice by hand. The order stays confirmed even if billing fails (e.g. not enough stock): the reason is
+ * returned and the invoice can still be made later from the order.
+ */
+export async function submitAndInvoiceSalesOrder(id: number): Promise<{ invoice?: { id: number; no: string }; invoiceError?: string }> {
+  await submitSalesOrder(id);
+  return billSalesOrder(id);
+}
+
+/**
+ * Bill whatever is not on an invoice yet for a confirmed order (all of it, for a new order). Never throws for a
+ * business reason: the reason comes back as `invoiceError` and nothing half-made is left behind.
+ */
+export async function billSalesOrder(id: number): Promise<{ invoice?: { id: number; no: string }; invoiceError?: string }> {
+  let draftId: number | undefined;
+  try {
+    const [so] = await db.select().from(salesOrders).where(eq(salesOrders.id, id));
+    if (!so) throw new DomainError(`Sales order #${id} not found`);
+    const lines = (await db.select().from(soLines).where(eq(soLines.soId, id)).orderBy(soLines.id)).filter((l) => l.qty > l.invoicedQty);
+    if (!lines.length) throw new DomainError(`${so.no} is already fully invoiced`);
+    const inv = await createSalesInvoice({
+      customerId: so.customerId,
+      soId: id,
+      salespersonId: so.salespersonId ?? undefined,
+      warehouseId: so.warehouseId,
+      date: today(),
+      lines: lines.map((l) => ({ soLineId: l.id, itemId: l.itemId, qty: l.qty - l.invoicedQty, rate: toNum(l.rate) })),
+    });
+    draftId = inv.id;
+    await submitSalesInvoice(inv.id);
+    return { invoice: { id: inv.id, no: inv.no } };
+  } catch (e) {
+    // Don't leave a half-made invoice behind.
+    if (draftId) await deleteDraft("sales_invoice", draftId).catch(() => undefined);
+    return { invoiceError: e instanceof DomainError ? e.message : "Could not create the invoice. Create it from the order." };
+  }
 }
 
 async function lockSo(tx: Tx, id: number) {

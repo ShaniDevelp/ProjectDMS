@@ -1,15 +1,20 @@
-import { FileTextIcon, InfoIcon, PencilLineIcon, PlusIcon, SearchXIcon, SlidersHorizontalIcon, XIcon } from "lucide-react";
+import { FileTextIcon, InfoIcon, PencilLineIcon, PlusIcon, SearchXIcon, XIcon } from "lucide-react";
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { AssignDelivery } from "@/components/AssignDelivery";
 import { DocRowDelete } from "@/components/DocActions";
+import { AutoFilterForm } from "@/components/AutoFilterForm";
+import { MultiSelect } from "@/components/MultiSelect";
 import { EmptyState, FilterField, NextActionLink, SearchInput } from "@/components/DmsListKit";
+import { BulkBar, RowCheck, SelectAllCheck, SelectionProvider, type OrderRowInfo } from "@/components/OrderSelection";
+import { PrintInvoicesButton } from "@/components/PrintInvoices";
 import { QuickViewButton } from "@/components/QuickView";
 import { Badge, Card, CustomerLink, Money, PageHeader, Pager, paginate, Summary, TabLink, withParams } from "@/components/ui";
-import { INVOICE_DELIVERY, type InvoiceDelivery } from "@/lib/delivery-meta";
+import { INVOICE_DELIVERY, RETURN_REASON_LABEL, RETURN_STOCK_LABEL, type InvoiceDelivery } from "@/lib/delivery-meta";
 import { DOC_EXTRA_LABEL, DOC_META, docHref, fmtMoney, isDocKind, type DocKind } from "@/lib/docs-meta";
 import { requireAdmin } from "@/server/auth/dal";
 import { deliveryMen } from "@/server/delivery";
+import { today } from "@/server/util";
 import { formOptions, listDocs } from "@/server/queries";
 
 type Row = Awaited<ReturnType<typeof listDocs>>[number];
@@ -30,13 +35,28 @@ const PROGRESS: Partial<Record<DocKind, { verb: string; col: string }>> = {
 /** Documents that carry a salesperson. */
 const HAS_REP: DocKind[] = ["sales_order", "sales_invoice", "receipt"];
 
+type InvRow = Awaited<ReturnType<typeof listDocs>>[number];
+
+/** One payment status for an order, from its live invoices (null = nothing invoiced yet). */
+function orderPayment(invs: InvRow[]): { badge: { label: string; tone: "gray" | "blue" | "amber" | "green" | "red" }; open: number; total: number } | null {
+  const live = invs.filter((i) => i.status === "submitted");
+  if (!live.length) return null;
+  const open = live.reduce((t, i) => t + Math.max(0, i.open ?? 0), 0);
+  const total = live.reduce((t, i) => t + (i.total ?? 0), 0);
+  if (open <= 0) return { badge: { label: "Paid", tone: "green" }, open, total };
+  if (live.some((i) => i.badge.label === "Overdue")) return { badge: { label: "Overdue", tone: "red" }, open, total };
+  if (open < total) return { badge: { label: "Partly Paid", tone: "blue" }, open, total };
+  return { badge: { label: "Payment Pending", tone: "amber" }, open, total };
+}
+
 /** The one most useful next document for a row, created pre-filled from it. */
 function nextAction(kind: DocKind, r: Row): { kind: DocKind; label: string } | null {
   if (r.status !== "submitted") return null;
   const pending = r.totalQty !== null && r.doneQty !== null && r.doneQty < r.totalQty;
   switch (kind) {
     case "sales_order":
-      return pending && !r.closed ? { kind: "sales_invoice", label: "Create Invoice" } : null;
+      // Invoicing is its own step: only offer it while some qty is not on an invoice yet.
+      return r.totalQty !== null && r.invoicedQty !== null && r.invoicedQty < r.totalQty && !r.closed ? { kind: "sales_invoice", label: "Create Invoice" } : null;
     case "purchase_order":
       return pending && !r.closed ? { kind: "grn", label: "Receive (GRN)" } : null;
     case "grn":
@@ -56,14 +76,17 @@ function matchedBeforeDelivery(all: Row[], f: { needle: string; party: string; r
   return all.filter(
     (r) =>
       (!f.needle || [r.no, r.party, r.extra ?? ""].some((v) => v.toLowerCase().includes(f.needle))) &&
-      (!f.party || String(r.partyId) === f.party) &&
-      (!f.rep || (f.rep === "none" ? r.repId === null : String(r.repId) === f.rep)) &&
+      (!f.party || inCsv(f.party, String(r.partyId))) &&
+      repMatches(f.rep, r.repId) &&
       (!f.from || r.date >= f.from) &&
       (!f.to || r.date <= f.to),
   );
 }
 
 const one = (v: string | string[] | undefined) => (typeof v === "string" ? v.trim() : "");
+/** `csv` is a comma list from the URL; empty means "everything". */
+const inCsv = (csv: string, v: string) => !csv || csv.split(",").includes(v);
+const repMatches = (csv: string, repId: number | null) => !csv || csv.split(",").some((x) => (x === "none" ? repId === null : String(repId) === x));
 const isDate = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v);
 
 /** "2026-12-05" → "5 Dec 2026" */
@@ -79,14 +102,26 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
   const sp = await searchParams;
 
   const meta = DOC_META[kind];
-  const isInvoices = kind === "sales_invoice";
+  // One place for selling: invoices live inside their sales order.
+  if (kind === "sales_invoice") redirect(`/docs/sales_order${one(sp.status) === "Draft" ? "?status=Draft" : ""}`);
+  const isInvoices = false as boolean;
+  const isOrders = kind === "sales_order";
   const admin = await requireAdmin();
-  const [all, opts, men] = await Promise.all([listDocs(kind), formOptions(), isInvoices ? deliveryMen(admin.distributorId) : Promise.resolve([])]);
+  const [all, opts, men, invAll] = await Promise.all([
+    listDocs(kind),
+    formOptions(),
+    isOrders ? deliveryMen(admin.distributorId) : Promise.resolve([]),
+    isOrders ? listDocs("sales_invoice") : Promise.resolve([] as InvRow[]),
+  ]);
+  const invsBySo = new Map<number, InvRow[]>();
+  for (const i of invAll) if (i.soId !== null) invsBySo.set(i.soId, [...(invsBySo.get(i.soId) ?? []), i]);
   const showMoney = all.some((r) => r.total !== null);
   const showOpen = all.some((r) => r.open !== null);
   const showDue = all.some((r) => r.dueDate !== null);
   const prog = PROGRESS[kind];
   const extraLabel = DOC_EXTRA_LABEL[kind];
+  const isReturns = kind === "sales_return";
+  const isReceipts = kind === "receipt";
   const hasRep = HAS_REP.includes(kind);
   const partyLabel = meta.party === "customer" ? "Customer" : meta.party === "supplier" ? "Supplier" : kind === "stock_transfer" ? "From → To" : "Place";
 
@@ -129,10 +164,12 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
   const party = one(sp.party);
   const rep = hasRep ? one(sp.rep) : "";
   const delivery = isInvoices && one(sp.delivery) in INVOICE_DELIVERY ? one(sp.delivery) : "";
-  const from = isDate(one(sp.from)) ? one(sp.from) : "";
-  const to = isDate(one(sp.to)) ? one(sp.to) : "";
+  // Sales orders open on today's orders for every salesman; once the user touches a filter (f=1) only their choices apply.
+  const dayDefault = isOrders && !one(sp.f) && !one(sp.from) && !one(sp.to) && !one(sp.status) && !one(sp.q) ? today() : "";
+  const from = isDate(one(sp.from)) ? one(sp.from) : dayDefault;
+  const to = isDate(one(sp.to)) ? one(sp.to) : dayDefault;
   const sort = one(sp.sort) in SORTS ? one(sp.sort) : "new";
-  const cur = { status, q, party, rep, delivery, from, to, sort: sort === "new" ? "" : sort };
+  const cur = { f: "1", status, q, party, rep, delivery, from, to, sort: sort === "new" ? "" : sort };
   const href = (patch: Record<string, string | number | null>) => withParams(docHref(kind), cur, patch);
 
   const needle = q.toLowerCase();
@@ -140,8 +177,8 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
   const matched = all.filter(
     (r) =>
       (!needle || [r.no, r.party, r.extra ?? ""].some((v) => v.toLowerCase().includes(needle))) &&
-      (!party || String(r.partyId) === party) &&
-      (!rep || (rep === "none" ? r.repId === null : String(r.repId) === rep)) &&
+      (!party || inCsv(party, String(r.partyId))) &&
+      repMatches(rep, r.repId) &&
       (!delivery || (r.status === "submitted" && r.delivery?.state === delivery)) &&
       (!from || r.date >= from) &&
       (!to || r.date <= to),
@@ -163,12 +200,26 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
   const drafts = matched.filter((r) => r.status === "draft").length;
   const liveTotal = live.reduce((s, r) => s + (r.total ?? 0), 0);
   const anyFilter = Boolean(q || party || rep || delivery || from || to);
-  const filterCols = 1 + (partyOptions.length ? 1 : 0) + (hasRep ? 1 : 0) + (isInvoices ? 1 : 0) + 3; // search, party, rep, delivery, from, to, sort
 
   // Invoices: how many are in each delivery state (live invoices within the other filters).
   const deliveryCounts = new Map<InvoiceDelivery, number>();
   if (isInvoices) for (const r of matchedBeforeDelivery(all, { needle, party, rep, from, to })) if (r.status === "submitted" && r.delivery) deliveryCounts.set(r.delivery.state, (deliveryCounts.get(r.delivery.state) ?? 0) + 1);
   const notDelivered = deliveryCounts.get("not_delivered") ?? 0;
+
+  // What each order row can do, for the bulk bar (orders only).
+  const selectionInfo: OrderRowInfo[] = isOrders
+    ? rows.map((r) => {
+        const live = (invsBySo.get(r.id) ?? []).filter((i) => i.status === "submitted");
+        return {
+          id: r.id,
+          no: r.no,
+          customer: r.party,
+          invoiceIds: live.map((i) => i.id),
+          handOutIds: live.filter((i) => i.delivery?.state === "not_delivered").map((i) => i.id),
+          billable: r.status === "submitted" && !r.closed && r.totalQty !== null && r.invoicedQty !== null && r.invoicedQty < r.totalQty,
+        };
+      })
+    : [];
 
   return (
     <>
@@ -248,43 +299,32 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
         </div>
       )}
 
+      <SelectionProvider info={selectionInfo} men={men}>
       <Card>
         {all.length > 0 && (
           <>
             {/* ───── Search + filters ───── */}
-            <form
-              method="get"
+            <AutoFilterForm
               action={docHref(kind)}
-              className="grid gap-3 border-b bg-muted/30 p-4 text-sm sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-[minmax(200px,2fr)_repeat(var(--cols),minmax(130px,1fr))_auto]"
-              style={{ "--cols": filterCols - 1 } as React.CSSProperties}
+              className="flex flex-wrap items-end gap-x-3 gap-y-2 border-b bg-muted/30 px-4 py-3 text-sm [&_.input]:h-9 [&_.input]:py-1"
             >
               {status && <input type="hidden" name="status" value={status} />}
-              <FilterField label="Search">
+              <FilterField label="Search" className="min-w-52 flex-[2_1_14rem]">
                 <SearchInput name="q" defaultValue={q} placeholder={`No., ${partyLabel.toLowerCase()}${extraLabel ? `, ${extraLabel.toLowerCase()}` : ""}…`} />
               </FilterField>
               {partyOptions.length > 0 && (
-                <FilterField label={partyLabel}>
-                  <select name="party" defaultValue={party} className="input">
-                    <option value="">All</option>
-                    {partyOptions.map((o) => (
-                      <option key={o.value} value={o.value}>
-                        {o.label}
-                      </option>
-                    ))}
-                  </select>
+                <FilterField label={partyLabel} className="min-w-40 flex-1">
+                  <MultiSelect name="party" options={partyOptions} defaultValue={party ? party.split(",") : []} allLabel={`All ${partyLabel.toLowerCase()}s`} />
                 </FilterField>
               )}
               {hasRep && (
-                <FilterField label="Salesperson">
-                  <select name="rep" defaultValue={rep} className="input">
-                    <option value="">All</option>
-                    {opts.salespersons.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                    <option value="none">— None —</option>
-                  </select>
+                <FilterField label={isOrders ? "Salesman" : "Salesperson"} className="min-w-36 flex-1">
+                  <MultiSelect
+                    name="rep"
+                    options={[...opts.salespersons.map((p) => ({ value: String(p.id), label: p.name })), { value: "none", label: "— None —" }]}
+                    defaultValue={rep ? rep.split(",") : []}
+                    allLabel="All salespersons"
+                  />
                 </FilterField>
               )}
               {isInvoices && (
@@ -299,13 +339,13 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
                   </select>
                 </FilterField>
               )}
-              <FilterField label="From">
+              <FilterField label="From" className="w-40">
                 <input type="date" name="from" defaultValue={from} className="input" />
               </FilterField>
-              <FilterField label="To">
+              <FilterField label="To" className="w-40">
                 <input type="date" name="to" defaultValue={to} className="input" />
               </FilterField>
-              <FilterField label="Sort by">
+              <FilterField label="Sort by" className="min-w-36 flex-1">
                 <select name="sort" defaultValue={sort} className="input">
                   {Object.entries(SORTS).map(([k, x]) => (
                     <option key={k} value={k}>
@@ -314,17 +354,12 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
                   ))}
                 </select>
               </FilterField>
-              <div className="flex items-end gap-2">
-                <button className="btn" type="submit">
-                  <SlidersHorizontalIcon /> Apply
-                </button>
-                {(anyFilter || status || sort !== "new") && (
-                  <Link className="btn border-transparent bg-transparent shadow-none text-muted-foreground hover:text-foreground" href={docHref(kind)}>
-                    <XIcon /> Clear
-                  </Link>
-                )}
-              </div>
-            </form>
+              {(anyFilter || status || sort !== "new") && (
+                <Link className="btn h-9 border-transparent bg-transparent shadow-none text-muted-foreground hover:text-foreground" href={docHref(kind)}>
+                  <XIcon /> Reset
+                </Link>
+              )}
+            </AutoFilterForm>
 
             {/* Status tabs */}
             <div className="flex flex-wrap items-center gap-1.5 border-b px-4 py-2.5">
@@ -358,17 +393,35 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
           </EmptyState>
         ) : (
           <div className="overflow-x-auto">
-            <table className="tbl">
+            <table className="tbl tbl-sticky-end">
               <thead>
                 <tr>
+                  {isOrders && (
+                    <th className="w-8">
+                      <SelectAllCheck ids={pg.rows.map((r) => r.id)} />
+                    </th>
+                  )}
                   <th>No.</th>
                   <th>Date</th>
                   <th>{partyLabel}</th>
-                  {extraLabel && <th>{extraLabel}</th>}
-                  {prog && <th>{prog.col}</th>}
+                  {extraLabel && <th>{isOrders ? "Salesman" : extraLabel}</th>}
+                  {isReceipts && (
+                    <>
+                      <th>Against invoice</th>
+                      <th>Collected by</th>
+                    </>
+                  )}
+                  {isReturns && (
+                    <>
+                      <th>Goods returned</th>
+                      <th>Reason</th>
+                    </>
+                  )}
+                  {prog && !isOrders && <th>{prog.col}</th>}
                   {showMoney && <th className="num">Amount</th>}
                   {showOpen && <th className="num">Open</th>}
-                  <th>{isInvoices ? "Payment status" : "Status"}</th>
+                  <th>{isOrders ? "Delivery" : isInvoices ? "Payment status" : "Status"}</th>
+                  {isOrders && <th>Payment</th>}
                   {isInvoices && <th>Delivery</th>}
                   <th className="num">Actions</th>
                 </tr>
@@ -376,9 +429,19 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
               <tbody>
                 {pg.rows.map((r) => {
                   const action = nextAction(kind, r);
+                  const invs = isOrders ? (invsBySo.get(r.id) ?? []) : [];
+                  const liveInvs = invs.filter((i) => i.status === "submitted");
+                  const pay = orderPayment(invs);
+                  const toHandOut = liveInvs.find((i) => i.delivery?.state === "not_delivered");
+                  const toCollect = liveInvs.find((i) => (i.open ?? 0) > 0 && (i.delivery?.state === "delivered" || i.delivery?.state === "partial"));
                   const pct = r.totalQty ? Math.min(100, Math.round(((r.doneQty ?? 0) / r.totalQty) * 100)) : 0;
                   return (
                     <tr key={r.id}>
+                      {isOrders && (
+                        <td className="w-8 align-middle">
+                          <RowCheck id={r.id} label={r.no} />
+                        </td>
+                      )}
                       <td className="whitespace-nowrap">
                         <Link href={docHref(kind, r.id)} className="font-medium text-sky-700 underline-offset-4 hover:underline dark:text-sky-400">
                           {r.no}
@@ -401,8 +464,44 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
                           r.party
                         )}
                       </td>
-                      {extraLabel && <td className="text-muted-foreground capitalize">{r.extra ?? ""}</td>}
-                      {prog && (
+                      {extraLabel && (
+                        <td className="text-muted-foreground capitalize">
+                          {r.extra ?? ""}
+                          {isReceipts && r.receiptRef && <div className="text-xs normal-case">Ref: {r.receiptRef}</div>}
+                        </td>
+                      )}
+                      {isReceipts && (
+                        <>
+                          <td className="min-w-40">
+                            {r.against.length ? (
+                              r.against.map((a) => (
+                                <div key={a.id} className="whitespace-nowrap">
+                                  <Link className="text-sky-700 underline-offset-2 hover:underline" href={docHref("sales_invoice", a.id)}>
+                                    {a.no}
+                                  </Link>{" "}
+                                  <span className="text-xs text-muted-foreground">{fmtMoney(a.amount)}</span>
+                                </div>
+                              ))
+                            ) : (
+                              <span className="text-xs text-amber-700">Not applied to an invoice (advance)</span>
+                            )}
+                            {r.against.length > 0 && r.total !== null && r.against.reduce((t, a) => t + a.amount, 0) < r.total - 0.005 && (
+                              <div className="text-xs text-amber-700">{fmtMoney(r.total - r.against.reduce((t, a) => t + a.amount, 0))} kept as advance</div>
+                            )}
+                          </td>
+                          <td className="whitespace-nowrap">{r.receiptBy ?? <span className="text-muted-foreground/50">Not recorded</span>}</td>
+                        </>
+                      )}
+                      {isReturns && (
+                        <>
+                          <td className="min-w-48">
+                            <div className="text-foreground">{r.returnItems ?? "—"}</div>
+                            {r.returnStock && <Badge {...RETURN_STOCK_LABEL[r.returnStock as keyof typeof RETURN_STOCK_LABEL]} />}
+                          </td>
+                          <td className="text-muted-foreground">{r.returnReason ? (RETURN_REASON_LABEL[r.returnReason] ?? r.returnReason) : "—"}</td>
+                        </>
+                      )}
+                      {prog && !isOrders && (
                         <td className="min-w-32">
                           {r.status === "cancelled" ? (
                             <span className="text-muted-foreground/40">—</span>
@@ -425,9 +524,43 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
                           {r.open ? <Money v={r.open} /> : <span className="text-muted-foreground/40">—</span>}
                         </td>
                       )}
-                      <td>
+                      <td className={isOrders ? "min-w-56" : undefined}>
                         <Badge {...r.badge} />
+                        {isOrders && r.status === "submitted" && (r.totalQty ?? 0) > 0 && (
+                          <div className="mt-1 text-xs text-muted-foreground">
+                            {r.doneQty ?? 0} of {r.totalQty} pcs delivered
+                          </div>
+                        )}
+                        {isOrders &&
+                          liveInvs.map((i) => (
+                            <div key={i.id} className="mt-1 text-xs text-muted-foreground">
+                              <Link className="font-medium text-sky-700 underline-offset-2 hover:underline" href={docHref("sales_invoice", i.id)}>
+                                {i.no}
+                              </Link>
+                              {i.delivery?.man ? ` · with ${i.delivery.man}` : ""}
+                              {i.toReceive > 0 && <span className="text-sky-700"> · {i.collectedBy ?? "Delivery man"} collected {fmtMoney(i.toReceive)}</span>}
+                            </div>
+                          ))}
+                        {r.returns.length > 0 && (
+                          <div className="mt-1 text-xs text-amber-700">
+                            Returned {fmtMoney(r.returns.reduce((t, x) => t + x.total, 0))}:{" "}
+                            {r.returns.map((x, i) => (
+                              <span key={x.id}>
+                                {i > 0 && ", "}
+                                <Link className="underline-offset-2 hover:underline" href={docHref("sales_return", x.id)}>
+                                  {x.no}
+                                </Link>
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </td>
+                      {isOrders && (
+                        <td className="whitespace-nowrap">
+                          {pay ? <Badge {...pay.badge} /> : <span className="text-muted-foreground/40">{r.status === "submitted" ? "Not invoiced" : "—"}</span>}
+                          {pay && pay.open > 0 && <div className="mt-1 text-xs text-muted-foreground">{fmtMoney(pay.open)} to pay</div>}
+                        </td>
+                      )}
                       {isInvoices && (
                         <td className="whitespace-nowrap">
                           {r.status === "submitted" && r.delivery ? (
@@ -448,8 +581,22 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
                       <td className="num whitespace-nowrap">
                         <span className="inline-flex items-center justify-end gap-2">
                           <QuickViewButton kind={kind} id={r.id} files={r.files} />
-                          {isInvoices && r.status === "submitted" && r.delivery?.state === "not_delivered" ? (
-                            <AssignDelivery invoiceId={r.id} no={r.no} customer={r.party} men={men} />
+                          {isOrders && liveInvs.length > 0 && (
+                            <PrintInvoicesButton
+                              ids={liveInvs.map((i) => i.id)}
+                              title={liveInvs.length === 1 ? `Print ${liveInvs[0].no}` : `Print ${liveInvs.length} invoices`}
+                              className="h-7 px-2 text-xs"
+                            />
+                          )}
+                          {isOrders && r.status === "submitted" && (toHandOut || toCollect) ? (
+                            <span className="inline-flex flex-col items-end gap-1">
+                              {action && <NextActionLink href={`${docHref(action.kind)}/new?from=${r.id}`}>{action.label}</NextActionLink>}
+                              {toHandOut ? (
+                                <AssignDelivery invoiceId={toHandOut.id} no={toHandOut.no} customer={r.party} men={men} />
+                              ) : toCollect ? (
+                                <NextActionLink href={`${docHref("receipt")}/new?from=${toCollect.id}`}>Receive Payment</NextActionLink>
+                              ) : null}
+                            </span>
                           ) : action ? (
                             <NextActionLink href={`${docHref(action.kind)}/new?from=${r.id}`}>{action.label}</NextActionLink>
                           ) : r.status === "draft" ? (
@@ -470,7 +617,7 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
               {showMoney && (
                 <tfoot>
                   <tr className="font-semibold">
-                    <td colSpan={3 + (extraLabel ? 1 : 0) + (prog ? 1 : 0)}>
+                    <td colSpan={3 + (isOrders ? 1 : 0) + (extraLabel ? 1 : 0) + (isReturns || isReceipts ? 2 : 0) + (prog && !isOrders ? 1 : 0)}>
                       Total of {rows.length} document{rows.length === 1 ? "" : "s"}
                       <span className="ml-1 text-xs font-normal text-muted-foreground">(cancelled not counted)</span>
                     </td>
@@ -482,7 +629,8 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
                         <Money v={rows.filter((r) => r.status === "submitted").reduce((s, r) => s + Math.max(0, r.open ?? 0), 0)} />
                       </td>
                     )}
-                    <td colSpan={isInvoices ? 3 : 2}></td>
+                    <td colSpan={isOrders ? 2 : 1}></td>
+                    <td></td>
                   </tr>
                 </tfoot>
               )}
@@ -491,6 +639,8 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
         )}
         <Pager page={pg.page} pages={pg.pages} total={pg.total} size={pg.size} href={(p) => href({ page: p })} />
       </Card>
+      {isOrders && <BulkBar />}
+      </SelectionProvider>
     </>
   );
 }

@@ -7,7 +7,7 @@ import { PageHeader } from "@/components/ui";
 import { requireRep } from "@/server/auth/dal";
 import { repFormOptions } from "@/server/rep";
 
-export const metadata: Metadata = { title: "New order · DMS" };
+export const metadata: Metadata = { title: "New order · Bayyan" };
 
 export default async function RepNewOrderPage({ searchParams }: PageProps<"/rep/orders/new">) {
   const me = await requireRep();

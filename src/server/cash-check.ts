@@ -103,8 +103,8 @@ async function namesFor(distributorId: number, ids: number[]) {
 }
 
 /** The cash check page: per delivery man, for the chosen days, plus everything still not handed in. */
-export async function cashCheck(distributorId: number, range: CashRange = "today") {
-  const { from, to } = rangeDates(range);
+export async function cashCheck(distributorId: number, range: CashRange | { from: string; to: string } = "today") {
+  const { from, to } = typeof range === "string" ? rangeDates(range) : range;
   const rows = await cashRows();
   const names = await namesFor(distributorId, [...new Set(rows.map((r) => Number(r.assigned_to)))]);
 
@@ -120,7 +120,7 @@ export async function cashCheck(distributorId: number, range: CashRange = "today
     const pending = n(r.pending);
     const hours = Math.max(0, n(r.hours));
     const day = String(r.day);
-    const inRange = day >= from && day <= to;
+    const inRange = (!from || day >= from) && (!to || day <= to);
     if (!inRange && pending <= 0) continue;
     const m = man(id);
     if (inRange) {

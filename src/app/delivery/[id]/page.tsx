@@ -10,7 +10,7 @@ import { fmtMoney, fmtQty } from "@/lib/docs-meta";
 import { requireDriver } from "@/server/auth/dal";
 import { myStop } from "@/server/delivery";
 
-export const metadata: Metadata = { title: "Delivery · DMS" };
+export const metadata: Metadata = { title: "Delivery · Bayyan" };
 
 export default async function DeliveryStopPage({ params }: PageProps<"/delivery/[id]">) {
   const me = await requireDriver();

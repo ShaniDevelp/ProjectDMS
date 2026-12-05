@@ -1,24 +1,18 @@
 import Link from "next/link";
 import { connection } from "next/server";
 import { ArrowRightIcon, GiftIcon, PackageCheckIcon, PlusIcon, SearchXIcon } from "lucide-react";
-import { FilterField, KpiGrid, ReportEmpty, ReportFilters, ReportLink, ReportSection, ReportTable } from "@/components/ReportKit";
-import { Chips, PageHeader, Pager, paginate, Summary, TabLink, withParams } from "@/components/ui";
+import { PeriodFilterBar } from "@/components/PeriodFilterBar";
+import { KpiGrid, ReportEmpty, ReportLink, ReportSection, ReportTable } from "@/components/ReportKit";
+import { PageHeader, Pager, paginate, Summary, TabLink, withParams } from "@/components/ui";
 import { docHref, fmtMoney, fmtQty } from "@/lib/docs-meta";
+import { fmtDay, periodParams, periodPresets, periodText, resolvePeriod } from "@/lib/period";
 import { freeGoodsReport } from "@/server/queries";
 import { today } from "@/server/util";
 
 const BASE = "/reports/free-goods";
 const one = (v: string | string[] | undefined) => (typeof v === "string" ? v.trim() : "");
-const isDate = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v);
 const pct = (part: number, whole: number) => (whole > 0 ? (part / whole) * 100 : 0);
 const pcs = (k: number) => `${k.toLocaleString("en-PK")} pcs`;
-
-/** "2026-12-05" → "5 Dec 2026" */
-function fmtDate(x: string) {
-  const [y, m, d] = x.split("-").map(Number);
-  if (!y || !m || !d) return x;
-  return `${d} ${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][m - 1]} ${y}`;
-}
 
 const VIEWS = {
   received: "Received",
@@ -51,28 +45,15 @@ export default async function FreeGoodsPage({ searchParams }: PageProps<"/report
   const sp = await searchParams;
   const t = today();
 
-  // ───── period quick picks ─────
-  const monthStart = `${t.slice(0, 8)}01`;
-  const lastMonthEnd = (() => {
-    const d = new Date(`${monthStart}T00:00:00Z`);
-    d.setUTCDate(0);
-    return d.toISOString().slice(0, 10);
-  })();
-  const PERIODS = {
-    month: { label: "This month", from: monthStart, to: t },
-    lastmonth: { label: "Last month", from: `${lastMonthEnd.slice(0, 8)}01`, to: lastMonthEnd },
-    year: { label: "This year", from: `${t.slice(0, 4)}-01-01`, to: t },
-  } as const;
-
   const view = (one(sp.view) in VIEWS ? one(sp.view) : "received") as View;
   const sort = (one(sp.sort) in SORTS ? one(sp.sort) : "new") as Sort;
   const q = one(sp.q);
   const supplier = one(sp.supplier);
   const item = one(sp.item);
-  const period = one(sp.period) in PERIODS ? (one(sp.period) as keyof typeof PERIODS) : "";
-  const from = period ? PERIODS[period].from : isDate(one(sp.from)) ? one(sp.from) : "";
-  const to = period ? PERIODS[period].to : isDate(one(sp.to)) ? one(sp.to) : "";
-  const cur = { view: view === "received" ? "" : view, sort: sort === "new" ? "" : sort, q, supplier, item, period, from: period ? "" : from, to: period ? "" : to };
+  // Opens on today. A link that already filters (e.g. ?item=…) shows all time.
+  const range = resolvePeriod(sp, t, true, q || supplier || item ? "all" : "today");
+  const { from, to } = range;
+  const cur = { view: view === "received" ? "" : view, sort: sort === "new" ? "" : sort, q, supplier, item, ...periodParams(range) };
   const href = (patch: Record<string, string | number | null>) => withParams(BASE, cur, patch);
 
   const { received, pending } = await freeGoodsReport();
@@ -132,7 +113,7 @@ export default async function FreeGoodsPage({ searchParams }: PageProps<"/report
   const pendPg = paginate(pend, sp.page);
   const pg = view === "received" ? recPg : view === "pending" ? pendPg : grpPg;
   const counts: Record<View, number> = { received: rows.length, suppliers: bySupplier.length, items: byItem.length, pending: pend.length };
-  const anyFilter = Boolean(q || supplier || item || from || to);
+  const canReset = Boolean(q || supplier || item || sort !== "new" || (view !== "pending" && range.period !== "today"));
   const clearHref = withParams(BASE, { view: cur.view });
 
   const newPo = (
@@ -151,12 +132,53 @@ export default async function FreeGoodsPage({ searchParams }: PageProps<"/report
         actions={newPo}
       />
 
+      {/* ───── Views, then filters ───── */}
+      <nav className="no-print mb-3 flex flex-wrap gap-1.5" aria-label="Free goods views">
+        {(Object.keys(VIEWS) as View[]).map((v) => (
+          <TabLink key={v} href={href({ view: v === "received" ? null : v, page: null })} active={view === v} label={VIEWS[v]} count={counts[v]} />
+        ))}
+      </nav>
+      <PeriodFilterBar
+        action={BASE}
+        presets={periodPresets(t, true)}
+        value={range}
+        hidden={{ view: cur.view }}
+        showPeriod={view !== "pending"}
+        resetHref={canReset ? clearHref : null}
+      >
+        <input type="search" name="q" defaultValue={q} placeholder="Search item, supplier, GRN or PO no…" aria-label="Search" className="input !flex-[2_1_16rem]" />
+        <select key={`s-${supplier}`} name="supplier" defaultValue={supplier} className="input" aria-label="Supplier">
+          <option value="">All suppliers</option>
+          {suppliers.map((x) => (
+            <option key={x}>{x}</option>
+          ))}
+        </select>
+        <select key={`i-${item}`} name="item" defaultValue={item} className="input" aria-label="Item">
+          <option value="">All items</option>
+          {items.map((x) => (
+            <option key={x}>{x}</option>
+          ))}
+        </select>
+        {view === "received" && (
+          <select key={`o-${sort}`} name="sort" defaultValue={sort} className="input" aria-label="Sort by">
+            {(Object.keys(SORTS) as Sort[]).map((k) => (
+              <option key={k} value={k}>
+                {SORTS[k]}
+              </option>
+            ))}
+          </select>
+        )}
+      </PeriodFilterBar>
+      {view === "pending" && (
+        <p className="no-print -mt-2 mb-4 px-1 text-xs text-muted-foreground">Open purchase orders where the supplier promised free pieces that haven&apos;t arrived yet.</p>
+      )}
+
       {/* ───── Cards ───── */}
       <KpiGrid>
         <Summary
           label="Free pieces received"
           value={pcs(freePcs)}
-          hint={freePcs ? `${grnCount} goods receipt${grnCount === 1 ? "" : "s"} · ${pct(freePcs, paidPcs).toFixed(1)}% on top of paid` : "None in this period"}
+          hint={freePcs ? `${grnCount} goods receipt${grnCount === 1 ? "" : "s"} · ${pct(freePcs, paidPcs).toFixed(1)}% on top of paid` : `None · ${periodText(range)}`}
           tone={freePcs ? "green" : undefined}
           href={href({ view: null, page: null })}
           active={view === "received"}
@@ -178,68 +200,6 @@ export default async function FreeGoodsPage({ searchParams }: PageProps<"/report
         />
       </KpiGrid>
 
-      {/* ───── Filters ───── */}
-      <ReportFilters
-        action={BASE}
-        hidden={{ view: view === "received" ? "" : view, sort: sort === "new" ? "" : sort }}
-        resetHref={clearHref}
-        canReset={anyFilter}
-        top={
-          <>
-            <nav className="flex flex-wrap gap-1.5 border-b px-3 py-2.5" aria-label="Free goods views">
-              {(Object.keys(VIEWS) as View[]).map((v) => (
-                <TabLink key={v} href={href({ view: v === "received" ? null : v, page: null })} active={view === v} label={VIEWS[v]} count={counts[v]} />
-              ))}
-            </nav>
-            {view !== "pending" ? (
-              <Chips
-                label="Period:"
-                items={[
-                  { key: "all", label: "All time", href: href({ period: null, from: null, to: null, page: null }), active: !from && !to },
-                  ...Object.entries(PERIODS).map(([k, p]) => ({ key: k, label: p.label, href: href({ period: k, from: null, to: null, page: null }), active: period === k })),
-                  ...((from || to) && !period
-                    ? [{ key: "custom", label: `${from ? fmtDate(from) : "Start"} – ${to ? fmtDate(to) : "today"}`, href: href({}), active: true }]
-                    : []),
-                ]}
-              />
-            ) : (
-              <p className="border-b px-4 py-2.5 text-xs text-muted-foreground">Open purchase orders where the supplier promised free pieces that haven&apos;t arrived yet.</p>
-            )}
-            {view === "received" && (
-              <Chips
-                label="Sort:"
-                items={(Object.keys(SORTS) as Sort[]).map((k) => ({ key: k, label: SORTS[k], href: href({ sort: k === "new" ? null : k, page: null }), active: sort === k }))}
-              />
-            )}
-          </>
-        }
-      >
-        <FilterField label="Search" size="lg">
-          <input type="search" name="q" defaultValue={q} placeholder="Item, supplier, GRN or PO no…" className="input" />
-        </FilterField>
-        <FilterField label="Supplier">
-          <select name="supplier" defaultValue={supplier} className="input">
-            <option value="">All suppliers</option>
-            {suppliers.map((x) => (
-              <option key={x}>{x}</option>
-            ))}
-          </select>
-        </FilterField>
-        <FilterField label="Item">
-          <select name="item" defaultValue={item} className="input">
-            <option value="">All items</option>
-            {items.map((x) => (
-              <option key={x}>{x}</option>
-            ))}
-          </select>
-        </FilterField>
-        <FilterField label="From" size="sm">
-          <input type="date" name="from" defaultValue={from} className="input" disabled={view === "pending"} />
-        </FilterField>
-        <FilterField label="To" size="sm">
-          <input type="date" name="to" defaultValue={to} className="input" disabled={view === "pending"} />
-        </FilterField>
-      </ReportFilters>
 
       {/* ───── Views ───── */}
       <ReportSection
@@ -271,7 +231,11 @@ export default async function FreeGoodsPage({ searchParams }: PageProps<"/report
           </ReportEmpty>
         ) : pg.total === 0 ? (
           <ReportEmpty icon={view === "pending" ? PackageCheckIcon : SearchXIcon} title={view === "pending" ? "Nothing still to come." : "Nothing matches these filters."}>
-            {anyFilter && <ReportLink href={clearHref}>Clear filters</ReportLink>}
+            {view !== "pending" && range.period !== "all" ? (
+              <ReportLink href={href({ period: "all", from: null, to: null, page: null })}>See all time</ReportLink>
+            ) : (
+              canReset && <ReportLink href={clearHref}>Clear filters</ReportLink>
+            )}
           </ReportEmpty>
         ) : view === "received" ? (
           <ReportTable>
@@ -290,7 +254,7 @@ export default async function FreeGoodsPage({ searchParams }: PageProps<"/report
                 const real = r.paidQty ? r.amount / (r.paidQty + r.freeQty) : 0;
                 return (
                   <tr key={r.id}>
-                    <td className="whitespace-nowrap text-muted-foreground">{fmtDate(r.date)}</td>
+                    <td className="whitespace-nowrap text-muted-foreground">{fmtDay(r.date)}</td>
                     <td className="whitespace-nowrap">
                       <Link className={linkCls} href={docHref("grn", r.grnId)}>
                         {r.grnNo}
@@ -374,7 +338,7 @@ export default async function FreeGoodsPage({ searchParams }: PageProps<"/report
                         {r.poNo}
                       </Link>
                       <div className="text-xs text-muted-foreground">
-                        {r.supplier} · {fmtDate(r.date)}
+                        {r.supplier} · {fmtDay(r.date)}
                       </div>
                     </td>
                     <td>

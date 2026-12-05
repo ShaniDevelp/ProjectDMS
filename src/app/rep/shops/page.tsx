@@ -8,7 +8,7 @@ import { fmtMoney } from "@/lib/docs-meta";
 import { requireRep } from "@/server/auth/dal";
 import { repShops } from "@/server/rep";
 
-export const metadata: Metadata = { title: "My shops · DMS" };
+export const metadata: Metadata = { title: "My shops · Bayyan" };
 
 export default async function RepShopsPage() {
   const me = await requireRep();

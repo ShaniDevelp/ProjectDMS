@@ -570,8 +570,8 @@ export async function stockLedgerReport(f: StockLedgerFilter = {}) {
   const base: SQL[] = [sql`true`];
   if (f.itemId) base.push(sql`x.item_id = ${f.itemId}`);
   if (f.warehouseId) base.push(sql`x.warehouse_id = ${f.warehouseId}`);
-  if (f.from) base.push(sql`x.doc_date >= ${f.from}::date`);
-  if (f.to) base.push(sql`x.doc_date <= ${f.to}::date`);
+  if (f.from) base.push(sql`x.doc_date::date >= ${f.from}::date`);
+  if (f.to) base.push(sql`x.doc_date::date <= ${f.to}::date`);
   const rowsWhere = [...base];
   if (f.type) rowsWhere.push(sql`x.voucher_type = ${f.type}`);
   if (f.dir === "in") rowsWhere.push(sql`x.qty > 0`);

@@ -9,11 +9,11 @@ import { fmtMoney, fmtQty, rsShort } from "@/lib/docs-meta";
 import { requireRep } from "@/server/auth/dal";
 import { repDashboard } from "@/server/rep";
 
-export const metadata: Metadata = { title: "Home · DMS" };
+export const metadata: Metadata = { title: "Home · Bayyan" };
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-const SERIES = "#2a78d6";
+const SERIES = "var(--primary)";
 
 function longDate(iso: string) {
   const d = new Date(`${iso}T00:00:00Z`);

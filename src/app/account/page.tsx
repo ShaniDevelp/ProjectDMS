@@ -4,7 +4,7 @@ import { Card, PageHeader } from "@/components/ui";
 import { ROLE_LABEL } from "@/lib/roles";
 import { requireUser } from "@/server/auth/dal";
 
-export const metadata: Metadata = { title: "Account · DMS" };
+export const metadata: Metadata = { title: "Account · Bayyan" };
 
 export default async function AccountPage() {
   const me = await requireUser();

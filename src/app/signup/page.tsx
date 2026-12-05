@@ -5,7 +5,7 @@ import { AuthCard } from "@/components/AuthCard";
 import { SignUpForm } from "@/components/AuthForms";
 import { getCurrentUser } from "@/server/auth/dal";
 
-export const metadata: Metadata = { title: "Create account · DMS" };
+export const metadata: Metadata = { title: "Create account · Bayyan" };
 
 export default async function SignUpPage() {
   if (await getCurrentUser()) redirect("/");

@@ -1,12 +1,14 @@
-import { BanknoteIcon, BookOpenIcon, ClockIcon, CreditCardIcon, FileTextIcon, ReceiptTextIcon, StoreIcon, ThumbsUpIcon, TriangleAlertIcon, XIcon } from "lucide-react";
+import { BanknoteIcon, BookOpenIcon, ClockIcon, CreditCardIcon, FileTextIcon, ReceiptTextIcon, StoreIcon, ThumbsUpIcon, TriangleAlertIcon } from "lucide-react";
 import Link from "next/link";
-import { AutoFilterForm } from "@/components/AutoFilterForm";
+import { PeriodFilterBar } from "@/components/PeriodFilterBar";
 import { notFound } from "next/navigation";
 import { CardHeading, EmptyState, NextActionLink } from "@/components/DmsListKit";
 import { PrintButton } from "@/components/PrintButton";
 import { Badge, Card, Money, PAGE_SIZE, PageHeader, Pager, paginate, Summary, withParams } from "@/components/ui";
 import { docHref, fmtMoney, isDocKind } from "@/lib/docs-meta";
+import { periodParams, periodPresets, resolvePeriod } from "@/lib/period";
 import { customerLedger } from "@/server/queries";
+import { today } from "@/server/util";
 
 const TYPE: Record<string, { label: string; tone: "blue" | "green" | "amber" | "gray" }> = {
   sales_invoice: { label: "Bill", tone: "blue" },
@@ -29,13 +31,13 @@ function Bal({ v, strong }: { v: number; strong?: boolean }) {
   );
 }
 
-const valid = (v: unknown) => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : undefined);
-
 export default async function CustomerLedgerPage({ params, searchParams }: PageProps<"/customers/[id]/ledger">) {
   const { id } = await params;
   const sp = await searchParams;
-  const from = valid(sp.from);
-  const to = valid(sp.to);
+  // A shop's khata opens on its whole history (the running balance only makes sense from the start).
+  const range = resolvePeriod(sp, today(), true, "all");
+  const from = range.from || undefined;
+  const to = range.to || undefined;
   const data = await customerLedger(Number(id));
   if (!data) notFound();
   const { customer: c, credit: cr, entries, bills } = data;
@@ -69,7 +71,7 @@ export default async function CustomerLedgerPage({ params, searchParams }: PageP
   const base = `/customers/${id}/ledger`;
   const one = (v: unknown) => (typeof v === "string" ? v : undefined);
   const linkTo = (patch: Record<string, string | number | null>) =>
-    withParams(base, { from, to, page: one(sp.page), bpage: one(sp.bpage), all: one(sp.all) }, patch);
+    withParams(base, { ...periodParams(range), page: one(sp.page), bpage: one(sp.bpage), all: one(sp.all) }, patch);
   // Khata opens on its last page (most recent entries); ?all=1 shows every row (for printing).
   const showAll = sp.all === "1";
   const kp = showAll
@@ -275,27 +277,11 @@ export default async function CustomerLedgerPage({ params, searchParams }: PageP
       </Card>
 
       {/* ───── Khata ───── */}
+      <PeriodFilterBar action={base} presets={periodPresets(today(), true)} value={range} resetHref={range.period !== "all" ? base : null} />
       <Card
         title={
           <CardHeading
             icon={BookOpenIcon}
-            right={
-              <AutoFilterForm action={base} className="no-print flex flex-wrap items-center gap-2 text-xs font-normal">
-                <label className="text-muted-foreground" htmlFor="lf">
-                  From
-                </label>
-                <input id="lf" type="date" name="from" defaultValue={from} className="input h-8 w-auto px-2 text-xs" />
-                <label className="text-muted-foreground" htmlFor="lt">
-                  To
-                </label>
-                <input id="lt" type="date" name="to" defaultValue={to} className="input h-8 w-auto px-2 text-xs" />
-                {(from || to) && (
-                  <Link className="btn h-8 border-transparent bg-transparent text-xs text-muted-foreground shadow-none hover:text-foreground" href={base}>
-                    <XIcon /> All time
-                  </Link>
-                )}
-              </AutoFilterForm>
-            }
           >
             Ledger (khata) — every bill, payment and return
           </CardHeading>

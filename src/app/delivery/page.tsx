@@ -9,7 +9,7 @@ import { fmtMoney } from "@/lib/docs-meta";
 import { requireDriver } from "@/server/auth/dal";
 import { myStops } from "@/server/delivery";
 
-export const metadata: Metadata = { title: "My deliveries · DMS" };
+export const metadata: Metadata = { title: "My deliveries · Bayyan" };
 
 const mapHref = (name: string, address: string | null) => `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent([name, address].filter(Boolean).join(", "))}`;
 

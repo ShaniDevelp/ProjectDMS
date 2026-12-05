@@ -8,7 +8,7 @@ import { PageHeader } from "@/components/ui";
 import { requireUser } from "@/server/auth/dal";
 import { listTeam } from "@/server/auth/team";
 
-export const metadata: Metadata = { title: "Team · DMS" };
+export const metadata: Metadata = { title: "Team · Bayyan" };
 
 export default async function TeamPage() {
   const me = await requireUser();

@@ -8,7 +8,7 @@ import { fmtMoney } from "@/lib/docs-meta";
 import { requireRep } from "@/server/auth/dal";
 import { ORDER_FILTERS, repOrders, type OrderFilter } from "@/server/rep";
 
-export const metadata: Metadata = { title: "My orders · DMS" };
+export const metadata: Metadata = { title: "My orders · Bayyan" };
 
 export default async function RepOrdersPage({ searchParams }: PageProps<"/rep/orders">) {
   const me = await requireRep();

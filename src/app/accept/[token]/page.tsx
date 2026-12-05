@@ -6,7 +6,7 @@ import { AcceptForm } from "@/components/AuthForms";
 import { ROLE_LABEL } from "@/lib/roles";
 import { peekToken } from "@/server/auth/service";
 
-export const metadata: Metadata = { title: "Set your password · DMS", robots: { index: false } };
+export const metadata: Metadata = { title: "Set your password · Bayyan", robots: { index: false } };
 
 /** Landing page for the one-time link an administrator shares: set a password (invite) or choose a new one (reset). */
 export default async function AcceptPage({ params }: PageProps<"/accept/[token]">) {

@@ -3,10 +3,12 @@ import { connection } from "next/server";
 import { PrinterIcon, ReceiptTextIcon } from "lucide-react";
 import { AutoPrint } from "@/components/AutoPrint";
 import { KpiGrid, ReportEmpty, ReportLink, ReportSection, ReportTable } from "@/components/ReportKit";
-import { SalesFilterBar } from "@/components/SalesFilterBar";
+import { MultiSelect } from "@/components/MultiSelect";
+import { PeriodFilterBar } from "@/components/PeriodFilterBar";
 import { Badge, CustomerLink, PageHeader, Pager, paginate, Summary, withParams } from "@/components/ui";
 import { docHref, fmtMoney } from "@/lib/docs-meta";
 import { salesInvoicesReport, salesReportChoices, type SalesFilter } from "@/server/queries";
+import { fmtDay, periodParams, periodPresets, periodText, resolvePeriod } from "@/lib/period";
 import { today } from "@/server/util";
 
 /*
@@ -20,29 +22,8 @@ const BASE = "/reports/sales";
 const n = (v: unknown) => Number(v ?? 0);
 const s = (v: unknown) => (v === null || v === undefined ? "" : String(v));
 const one = (v: string | string[] | undefined) => (typeof v === "string" ? v.trim() : "");
-const isDate = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v);
 /** "3,7" → ["3", "7"] (ids only). */
 const idList = (v: string) => [...new Set(v.split(",").map((x) => x.trim()).filter((x) => /^\d+$/.test(x)))];
-
-// ───── dates (ISO strings, no time zones) ─────
-const addDays = (x: string, k: number) => {
-  const d = new Date(`${x}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + k);
-  return d.toISOString().slice(0, 10);
-};
-function fmtDate(x: string) {
-  const [y, m, d] = x.split("-").map(Number);
-  if (!y || !m || !d) return x;
-  return `${d} ${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][m - 1]} ${y}`;
-}
-function presets(t: string) {
-  return {
-    today: { label: "Today", from: t, to: t },
-    yesterday: { label: "Yesterday", from: addDays(t, -1), to: addDays(t, -1) },
-    week: { label: "Last 7 days", from: addDays(t, -6), to: t },
-    month: { label: "This month", from: `${t.slice(0, 8)}01`, to: t },
-  } as const;
-}
 
 // ───── status filter ─────
 const isLive = (r: Row) => s(r.status) === "submitted";
@@ -81,14 +62,8 @@ export default async function SalesReport({ searchParams }: PageProps<"/reports/
   await connection();
   const sp = await searchParams;
   const t = today();
-  const P = presets(t);
-  const period = one(sp.period) in P ? (one(sp.period) as keyof typeof P) : "";
-  const customFrom = isDate(one(sp.from)) ? one(sp.from) : "";
-  const customTo = isDate(one(sp.to)) ? one(sp.to) : "";
-  // Preset wins; else custom dates; else today (this is the day-end page).
-  const range = period ? P[period] : customFrom || customTo ? { from: customFrom || customTo, to: customTo || t } : P.today;
-  const [from, to] = range.from <= range.to ? [range.from, range.to] : [range.to, range.from];
-  const active = period || (customFrom || customTo ? "custom" : "today");
+  const range = resolvePeriod(sp, t);
+  const { from, to } = range;
   const status = (one(sp.show) in STATUS ? one(sp.show) : "all") as Status;
   const customers = idList(one(sp.customer));
   const reps = idList(one(sp.rep));
@@ -113,9 +88,7 @@ export default async function SalesReport({ searchParams }: PageProps<"/reports/
   );
 
   const cur = {
-    period: period || undefined,
-    from: period ? undefined : customFrom || undefined,
-    to: period ? undefined : customTo || undefined,
+    ...periodParams(range),
     customer: customers.join(",") || undefined,
     rep: reps.join(",") || undefined,
     show: status === "all" ? undefined : status,
@@ -126,7 +99,7 @@ export default async function SalesReport({ searchParams }: PageProps<"/reports/
       .map((id) => list.find((x) => String(x.id) === id)?.name)
       .filter(Boolean)
       .join(", ");
-  const rangeText = from === to ? fmtDate(from) : `${fmtDate(from)} – ${fmtDate(to)}`;
+  const rangeText = periodText(range);
   const printLine = [rangeText, names(choices.customers, customers), names(choices.salespersons, reps), status !== "all" ? STATUS[status].label : ""]
     .filter(Boolean)
     .join(" · ");
@@ -147,20 +120,22 @@ export default async function SalesReport({ searchParams }: PageProps<"/reports/
         <b>Sales report</b> · {printLine}
       </p>
 
-      <SalesFilterBar
-        base={BASE}
-        presets={Object.entries(P).map(([key, x]) => ({ key, label: x.label, from: x.from, to: x.to }))}
-        period={active}
-        from={from}
-        to={to}
-        customers={customers}
-        reps={reps}
-        customerOptions={choices.customers.map((c) => ({ value: String(c.id), label: c.name }))}
-        repOptions={choices.salespersons.map((x) => ({ value: String(x.id), label: x.name }))}
-        status={status}
-        statuses={(Object.keys(STATUS) as Status[]).map((k) => ({ value: k, label: STATUS[k].label, count: bills.filter(STATUS[k].match).length }))}
-        canReset={active !== "today" || status !== "all" || customers.length > 0 || reps.length > 0}
-      />
+      <PeriodFilterBar
+        action={BASE}
+        presets={periodPresets(t)}
+        value={range}
+        resetHref={range.period !== "today" || status !== "all" || customers.length > 0 || reps.length > 0 ? BASE : null}
+      >
+        <MultiSelect key={`c-${customers.join(",")}`} name="customer" options={choices.customers.map((c) => ({ value: String(c.id), label: c.name }))} defaultValue={customers} allLabel="All customers" />
+        <MultiSelect key={`r-${reps.join(",")}`} name="rep" options={choices.salespersons.map((x) => ({ value: String(x.id), label: x.name }))} defaultValue={reps} allLabel="All salespeople" />
+        <select key={`s-${status}`} name="show" defaultValue={status === "all" ? "" : status} className="input" aria-label="Status">
+          {(Object.keys(STATUS) as Status[]).map((k) => (
+            <option key={k} value={k === "all" ? "" : k}>
+              {STATUS[k].label} ({bills.filter(STATUS[k].match).length})
+            </option>
+          ))}
+        </select>
+      </PeriodFilterBar>
 
       <KpiGrid>
         <Summary label="Sales" value={fmtMoney(sales)} hint={returns ? `${fmtMoney(returns)} returned` : `${live.length} bills`} />
@@ -200,7 +175,7 @@ export default async function SalesReport({ searchParams }: PageProps<"/reports/
                         {s(r.no)}
                       </Link>
                       <div className="text-xs text-muted-foreground">
-                        {from === to ? "" : `${fmtDate(s(r.date))} · `}
+                        {from === to ? "" : `${fmtDay(s(r.date))} · `}
                         {r.so_id ? (
                           <Link className="hover:underline" href={docHref("sales_order", s(r.so_id))}>
                             {s(r.so_no)}

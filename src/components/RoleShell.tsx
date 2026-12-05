@@ -9,6 +9,7 @@ import type { Role } from "@/lib/roles";
 import { cn } from "@/lib/utils";
 import { MyBell } from "./MyBell";
 import { UserMenu } from "./UserMenu";
+import { BayyanMark } from "@/components/BayyanLogo";
 
 export type ShellTab = { href: string; label: string; exact?: boolean; icon?: "home" | "list" | "shop" | "truck" };
 export type ShellAction = { href: string; label: string };
@@ -74,7 +75,7 @@ export function RoleShell({
       <header className="no-print sticky top-0 z-30 border-b bg-background/85 backdrop-blur-md supports-[backdrop-filter]:bg-background/70">
         <div className="mx-auto flex h-14 max-w-6xl items-center gap-3 px-4 md:px-8">
           <Link href={home} className="flex min-w-0 items-center gap-2.5 rounded-lg outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50" aria-label="Home">
-            <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-sky-400 to-sky-600 text-sm font-bold text-white shadow-sm">D</span>
+            <BayyanMark size={32} className="shrink-0" />
             <span className="truncate text-sm font-semibold tracking-tight text-foreground">{business}</span>
           </Link>
           <nav aria-label="Main" className="ml-2 hidden items-center gap-1 md:flex">

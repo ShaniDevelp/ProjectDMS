@@ -6,7 +6,7 @@ import { LoginForm } from "@/components/AuthForms";
 import { safeNext } from "@/lib/roles";
 import { getCurrentUser } from "@/server/auth/dal";
 
-export const metadata: Metadata = { title: "Sign in · DMS" };
+export const metadata: Metadata = { title: "Sign in · Bayyan" };
 
 export default async function LoginPage({ searchParams }: PageProps<"/login">) {
   const raw = (await searchParams).next;
@@ -15,7 +15,7 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
   return (
     <AuthCard
       title="Sign in"
-      subtitle="Use the email and password for your DMS login."
+      subtitle="Use the email and password for your Bayyan login."
       footer={
         <>
           New distributor?{" "}

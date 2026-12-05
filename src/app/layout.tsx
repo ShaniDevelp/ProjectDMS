@@ -19,8 +19,8 @@ const geistSans = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
 const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"] });
 
 export const metadata: Metadata = {
-  title: "DMS",
-  description: "Distribution Management System",
+  title: "Bayyan",
+  description: "Bayyan – Distribution Management",
 };
 
 function Html({ children }: { children: ReactNode }) {

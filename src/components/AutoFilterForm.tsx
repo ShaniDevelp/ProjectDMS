@@ -32,6 +32,8 @@ export function AutoFilterForm({ action, className, style, children }: { action:
     };
     const onChange = (e: Event) => {
       if (isSearch(e.target)) return; // handled by onInput
+      // Helper inputs that write into hidden fields and fire their own change (e.g. the period picker's dates).
+      if (e.target instanceof HTMLElement && e.target.hasAttribute("data-no-auto")) return;
       clearTimeout(timer);
       go();
     };

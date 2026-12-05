@@ -63,3 +63,11 @@ describe("salespeople cover areas", () => {
     expect(w.kind).toBe("godown");
   });
 });
+
+describe("stock ledger date filter", () => {
+  it("filters by date without a type error", async () => {
+    const { stockLedgerReport } = await import("@/server/queries");
+    const r = await stockLedgerReport({ from: "2026-01-01", to: "2026-12-31", page: 1 });
+    expect(r.total).toBeGreaterThanOrEqual(0);
+  });
+});

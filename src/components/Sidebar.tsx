@@ -47,6 +47,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { cn } from "@/lib/utils";
 import { NotificationBell } from "./NotificationBell";
 import { signOut } from "./UserMenu";
+import { BayyanMark } from "@/components/BayyanLogo";
 
 // ───────────────────────── navigation ─────────────────────────
 type NavLink = { href: string; label: string; icon: LucideIcon; hint?: string };
@@ -141,12 +142,8 @@ const store = {
 const isPhone = () => typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches;
 
 /** Brand mark shared by the sidebar, phone top bar and drawer. */
-function BrandMark({ className }: { className?: string }) {
-  return (
-    <span className={cn("flex size-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-sky-400 to-sky-600 text-sm font-bold text-white shadow-sm ring-1 ring-white/10", className)}>
-      D
-    </span>
-  );
+function BrandMark({ size = 32 }: { size?: number }) {
+  return <BayyanMark size={size} className="shrink-0 drop-shadow-sm" />;
 }
 
 /** Wraps a rail (icons-only) control in a right-side tooltip; passes through untouched when expanded. */
@@ -259,7 +256,7 @@ export function Sidebar() {
           <BrandMark />
           {!compact && (
             <span className="leading-tight">
-              <span className="block text-sm font-semibold tracking-tight text-white">DMS</span>
+              <span className="block text-sm font-semibold tracking-tight text-white">Bayyan</span>
               <span className="block text-[11px] text-slate-400">Distribution</span>
             </span>
           )}
@@ -440,8 +437,8 @@ export function Sidebar() {
         >
           <MenuIcon className="size-5" />
         </button>
-        <BrandMark className="size-7 text-xs" />
-        <span className="min-w-0 flex-1 truncate text-sm font-medium">{current?.label ?? "DMS"}</span>
+        <BrandMark size={28} />
+        <span className="min-w-0 flex-1 truncate text-sm font-medium">{current?.label ?? "Bayyan"}</span>
         <NotificationBell dark />
       </header>
 

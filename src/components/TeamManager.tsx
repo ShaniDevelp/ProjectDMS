@@ -453,8 +453,8 @@ function ShareLink({ link, onClose }: { link: Link | null; onClose: () => void }
   if (!link) return null;
   const invite = link.kind === "invite";
   const text = invite
-    ? `Hi ${link.name}, you have been added to DMS. Open this link to set your password and sign in: ${link.url}`
-    : `Hi ${link.name}, open this link to set a new DMS password: ${link.url}`;
+    ? `Hi ${link.name}, you have been added to Bayyan. Open this link to set your password and sign in: ${link.url}`
+    : `Hi ${link.name}, open this link to set a new Bayyan password: ${link.url}`;
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(link.url);

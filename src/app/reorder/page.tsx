@@ -11,7 +11,7 @@ import { fmtMoney } from "@/lib/docs-meta";
 import { requireAdmin } from "@/server/auth/dal";
 import { COVER_CHOICES, DEFAULT_SETTINGS, reorderSuggestions, SAFETY_DAYS, WINDOW_CHOICES } from "@/server/reorder";
 
-export const metadata: Metadata = { title: "Smart reorder · DMS" };
+export const metadata: Metadata = { title: "Smart reorder · Bayyan" };
 
 const one = (v: string | string[] | undefined) => (typeof v === "string" ? v : "");
 const pick = <T extends number>(v: string, choices: readonly T[], dflt: T): T => (choices.includes(Number(v) as T) ? (Number(v) as T) : dflt);

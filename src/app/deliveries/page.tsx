@@ -4,7 +4,7 @@ import { PageHeader } from "@/components/ui";
 import { requireAdmin } from "@/server/auth/dal";
 import { adminDeliveryData } from "@/server/delivery";
 
-export const metadata: Metadata = { title: "Deliveries · DMS" };
+export const metadata: Metadata = { title: "Deliveries · Bayyan" };
 
 export default async function DeliveriesPage() {
   const admin = await requireAdmin();

@@ -3,9 +3,9 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { AssignDelivery } from "@/components/AssignDelivery";
 import { DocRowDelete } from "@/components/DocActions";
-import { AutoFilterForm } from "@/components/AutoFilterForm";
+import { PeriodFilterBar } from "@/components/PeriodFilterBar";
 import { MultiSelect } from "@/components/MultiSelect";
-import { EmptyState, FilterField, NextActionLink, SearchInput } from "@/components/DmsListKit";
+import { EmptyState, NextActionLink, SearchInput } from "@/components/DmsListKit";
 import { BulkBar, RowCheck, SelectAllCheck, SelectionProvider, type OrderRowInfo } from "@/components/OrderSelection";
 import { PrintInvoicesButton } from "@/components/PrintInvoices";
 import { QuickViewButton } from "@/components/QuickView";
@@ -14,6 +14,7 @@ import { INVOICE_DELIVERY, RETURN_REASON_LABEL, RETURN_STOCK_LABEL, type Invoice
 import { DOC_EXTRA_LABEL, DOC_META, docHref, fmtMoney, isDocKind, type DocKind } from "@/lib/docs-meta";
 import { requireAdmin } from "@/server/auth/dal";
 import { deliveryMen } from "@/server/delivery";
+import { periodParams, periodPresets, periodText, resolvePeriod } from "@/lib/period";
 import { today } from "@/server/util";
 import { formOptions, listDocs } from "@/server/queries";
 
@@ -87,7 +88,6 @@ const one = (v: string | string[] | undefined) => (typeof v === "string" ? v.tri
 /** `csv` is a comma list from the URL; empty means "everything". */
 const inCsv = (csv: string, v: string) => !csv || csv.split(",").includes(v);
 const repMatches = (csv: string, repId: number | null) => !csv || csv.split(",").some((x) => (x === "none" ? repId === null : String(repId) === x));
-const isDate = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v);
 
 /** "2026-12-05" → "5 Dec 2026" */
 function fmtDate(x: string) {
@@ -164,12 +164,12 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
   const party = one(sp.party);
   const rep = hasRep ? one(sp.rep) : "";
   const delivery = isInvoices && one(sp.delivery) in INVOICE_DELIVERY ? one(sp.delivery) : "";
-  // Sales orders open on today's orders for every salesman; once the user touches a filter (f=1) only their choices apply.
-  const dayDefault = isOrders && !one(sp.f) && !one(sp.from) && !one(sp.to) && !one(sp.status) && !one(sp.q) ? today() : "";
-  const from = isDate(one(sp.from)) ? one(sp.from) : dayDefault;
-  const to = isDate(one(sp.to)) ? one(sp.to) : dayDefault;
+  // Opening the list shows today. A link that already filters (e.g. ?status=Draft or ?party=7) shows all time.
+  const deepLink = Boolean(status || q || party || rep || delivery);
+  const range = resolvePeriod(sp, today(), true, deepLink ? "all" : "today");
+  const { from, to } = range;
   const sort = one(sp.sort) in SORTS ? one(sp.sort) : "new";
-  const cur = { f: "1", status, q, party, rep, delivery, from, to, sort: sort === "new" ? "" : sort };
+  const cur = { status, q, party, rep, delivery, ...periodParams(range), sort: sort === "new" ? "" : sort };
   const href = (patch: Record<string, string | number | null>) => withParams(docHref(kind), cur, patch);
 
   const needle = q.toLowerCase();
@@ -200,6 +200,7 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
   const drafts = matched.filter((r) => r.status === "draft").length;
   const liveTotal = live.reduce((s, r) => s + (r.total ?? 0), 0);
   const anyFilter = Boolean(q || party || rep || delivery || from || to);
+  const canReset = Boolean(q || party || rep || delivery || status || sort !== "new" || range.period !== "today");
 
   // Invoices: how many are in each delivery state (live invoices within the other filters).
   const deliveryCounts = new Map<InvoiceDelivery, number>();
@@ -242,9 +243,49 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
       )}
 
       {all.length > 0 && (
+        <PeriodFilterBar action={docHref(kind)} presets={periodPresets(today(), true)} value={range} hidden={{ status }} resetHref={canReset ? docHref(kind) : null}>
+          <SearchInput
+            name="q"
+            defaultValue={q}
+            aria-label="Search"
+            placeholder={`Search no., ${partyLabel.toLowerCase()}${extraLabel ? `, ${extraLabel.toLowerCase()}` : ""}…`}
+          />
+          {partyOptions.length > 0 && (
+            <MultiSelect key={`p-${party}`} name="party" options={partyOptions} defaultValue={party ? party.split(",") : []} allLabel={`All ${partyLabel.toLowerCase()}s`} />
+          )}
+          {hasRep && (
+            <MultiSelect
+              key={`r-${rep}`}
+              name="rep"
+              options={[...opts.salespersons.map((p) => ({ value: String(p.id), label: p.name })), { value: "none", label: "— None —" }]}
+              defaultValue={rep ? rep.split(",") : []}
+              allLabel="All salespeople"
+            />
+          )}
+          {isInvoices && (
+            <select key={`d-${delivery}`} name="delivery" defaultValue={delivery} className="input" aria-label="Delivery status">
+              <option value="">All deliveries</option>
+              {(Object.keys(INVOICE_DELIVERY) as InvoiceDelivery[]).map((k) => (
+                <option key={k} value={k}>
+                  {INVOICE_DELIVERY[k].label} ({deliveryCounts.get(k) ?? 0})
+                </option>
+              ))}
+            </select>
+          )}
+          <select key={`s-${sort}`} name="sort" defaultValue={sort} className="input" aria-label="Sort by">
+            {Object.entries(SORTS).map(([k, x]) => (
+              <option key={k} value={k}>
+                {x.label}
+              </option>
+            ))}
+          </select>
+        </PeriodFilterBar>
+      )}
+
+      {all.length > 0 && (
         <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <Summary
-            label={anyFilter ? "Matching documents" : `All ${meta.plural.toLowerCase()}`}
+            label={anyFilter ? `${meta.plural} · ${periodText(range)}` : `All ${meta.plural.toLowerCase()}`}
             value={String(matched.length)}
             hint={showMoney ? `${fmtMoney(liveTotal)} confirmed` : anyFilter ? `of ${all.length} in total` : undefined}
             href={href({ status: null })}
@@ -303,64 +344,6 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
       <Card>
         {all.length > 0 && (
           <>
-            {/* ───── Search + filters ───── */}
-            <AutoFilterForm
-              action={docHref(kind)}
-              className="flex flex-wrap items-end gap-x-3 gap-y-2 border-b bg-muted/30 px-4 py-3 text-sm [&_.input]:h-9 [&_.input]:py-1"
-            >
-              {status && <input type="hidden" name="status" value={status} />}
-              <FilterField label="Search" className="min-w-52 flex-[2_1_14rem]">
-                <SearchInput name="q" defaultValue={q} placeholder={`No., ${partyLabel.toLowerCase()}${extraLabel ? `, ${extraLabel.toLowerCase()}` : ""}…`} />
-              </FilterField>
-              {partyOptions.length > 0 && (
-                <FilterField label={partyLabel} className="min-w-40 flex-1">
-                  <MultiSelect name="party" options={partyOptions} defaultValue={party ? party.split(",") : []} allLabel={`All ${partyLabel.toLowerCase()}s`} />
-                </FilterField>
-              )}
-              {hasRep && (
-                <FilterField label={isOrders ? "Salesman" : "Salesperson"} className="min-w-36 flex-1">
-                  <MultiSelect
-                    name="rep"
-                    options={[...opts.salespersons.map((p) => ({ value: String(p.id), label: p.name })), { value: "none", label: "— None —" }]}
-                    defaultValue={rep ? rep.split(",") : []}
-                    allLabel="All salespersons"
-                  />
-                </FilterField>
-              )}
-              {isInvoices && (
-                <FilterField label="Delivery status">
-                  <select name="delivery" defaultValue={delivery} className="input">
-                    <option value="">All</option>
-                    {(Object.keys(INVOICE_DELIVERY) as InvoiceDelivery[]).map((k) => (
-                      <option key={k} value={k}>
-                        {INVOICE_DELIVERY[k].label} ({deliveryCounts.get(k) ?? 0})
-                      </option>
-                    ))}
-                  </select>
-                </FilterField>
-              )}
-              <FilterField label="From" className="w-40">
-                <input type="date" name="from" defaultValue={from} className="input" />
-              </FilterField>
-              <FilterField label="To" className="w-40">
-                <input type="date" name="to" defaultValue={to} className="input" />
-              </FilterField>
-              <FilterField label="Sort by" className="min-w-36 flex-1">
-                <select name="sort" defaultValue={sort} className="input">
-                  {Object.entries(SORTS).map(([k, x]) => (
-                    <option key={k} value={k}>
-                      {x.label}
-                    </option>
-                  ))}
-                </select>
-              </FilterField>
-              {(anyFilter || status || sort !== "new") && (
-                <Link className="btn h-9 border-transparent bg-transparent shadow-none text-muted-foreground hover:text-foreground" href={docHref(kind)}>
-                  <XIcon /> Reset
-                </Link>
-              )}
-            </AutoFilterForm>
-
             {/* Status tabs */}
             <div className="flex flex-wrap items-center gap-1.5 border-b px-4 py-2.5">
               <span className="mr-1 text-xs font-medium text-muted-foreground">{isInvoices ? "Payment status:" : "Status:"}</span>
@@ -386,10 +369,16 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
             )}
           </EmptyState>
         ) : rows.length === 0 ? (
-          <EmptyState icon={SearchXIcon} title="Nothing matches.">
-            <Link className="btn mt-2" href={docHref(kind)}>
-              <XIcon /> Clear filters
-            </Link>
+          <EmptyState icon={SearchXIcon} title={matched.length || range.period === "all" ? "Nothing matches." : `No ${meta.plural.toLowerCase()} · ${periodText(range)}.`}>
+            {range.period !== "all" ? (
+              <Link className="btn mt-2" href={href({ period: "all", from: null, to: null, page: null })}>
+                See all time
+              </Link>
+            ) : (
+              <Link className="btn mt-2" href={docHref(kind)}>
+                <XIcon /> Clear filters
+              </Link>
+            )}
           </EmptyState>
         ) : (
           <div className="overflow-x-auto">

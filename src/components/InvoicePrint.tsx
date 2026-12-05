@@ -1,4 +1,5 @@
 import { fmtMoney, fmtQty } from "@/lib/docs-meta";
+import { BayyanMark } from "@/components/BayyanLogo";
 
 type Line = { item: string; code: string; ppc: number; qty: number; rate: number; amount: number };
 
@@ -21,17 +22,12 @@ export type InvoicePrintData = {
 
 /** The platform mark (not a link): a rounded square with a "D". */
 function Logo({ size = 22 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden>
-      <rect width="32" height="32" rx="8" fill="#0284c7" />
-      <path d="M11 8h5.5a8 8 0 010 16H11V8zm4.2 3.8v8.4h1.3a4.2 4.2 0 000-8.4h-1.3z" fill="#fff" fillRule="evenodd" />
-    </svg>
-  );
+  return <BayyanMark size={size} />;
 }
 
 /**
  * The paper invoice. Only shown when printing (the screen keeps its normal page). No links, no buttons, no menus:
- * business name on top, who it is for, the items, the money, signatures, and a small "Powered by DMS" mark.
+ * business name on top, who it is for, the items, the money, signatures, and a small "Powered by Bayyan" mark.
  */
 export function InvoicePrint({ d, preview = false }: { d: InvoicePrintData; /** Also show the sheet on screen (the print page), not only when printing. */ preview?: boolean }) {
   const stamp = d.status === "cancelled" ? "CANCELLED" : d.status === "draft" ? "DRAFT" : null;
@@ -154,7 +150,7 @@ export function InvoicePrint({ d, preview = false }: { d: InvoicePrintData; /** 
         <span className="flex items-center gap-1.5">
           Powered by
           <Logo size={16} />
-          <b className="text-slate-700">DMS</b>
+          <b className="text-slate-700">Bayyan</b>
         </span>
       </div>
     </div>

@@ -9,7 +9,7 @@ import { fmtMoney, fmtQty } from "@/lib/docs-meta";
 import { requireRep } from "@/server/auth/dal";
 import { repOrder } from "@/server/rep";
 
-export const metadata: Metadata = { title: "Order · DMS" };
+export const metadata: Metadata = { title: "Order · Bayyan" };
 
 export default async function RepOrderPage({ params, searchParams }: PageProps<"/rep/orders/[id]">) {
   const me = await requireRep();

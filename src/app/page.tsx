@@ -30,7 +30,7 @@ import { cashSummary, raiseCashAlerts } from "@/server/cash-check";
 import { dashboard } from "@/server/queries";
 import { reorderCount } from "@/server/reorder";
 
-const SERIES = "#2a78d6";
+const SERIES = "var(--primary)";
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
@@ -300,7 +300,7 @@ export default async function Dashboard() {
 
       {/* ───── Sales trend + to-do ───── */}
       <div className="grid gap-4 lg:grid-cols-3">
-        <Panel title="Sales · last 30 days" href="/reports/sales?period=d30" className="lg:col-span-2">
+        <Panel title="Sales · last 30 days" href="/reports/sales?period=month" className="lg:col-span-2">
           <div className="grid grid-cols-3 gap-2 px-4 pt-4 text-sm">
             {[
               { label: "Sales", value: fmtMoney(sales30), dot: SERIES },

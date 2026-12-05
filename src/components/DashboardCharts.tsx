@@ -4,7 +4,7 @@ import { useState } from "react";
 import { fmtMoney, rsShort } from "@/lib/docs-meta";
 
 /** Chart colours (validated: series-1 blue on the light surface passes contrast + lightness checks). */
-const SERIES = "#2a78d6";
+const SERIES = "var(--primary)";
 /** Grid + axis text follow the theme tokens (light and dark). */
 const GRID = "var(--border)";
 const AXIS = "var(--muted-foreground)";

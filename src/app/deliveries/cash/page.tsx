@@ -3,13 +3,16 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { connection } from "next/server";
 import { EmptyState, NextActionLink } from "@/components/DmsListKit";
-import { Badge, Chips, CustomerLink, PageHeader, Summary } from "@/components/ui";
+import { Badge, CustomerLink, PageHeader, Summary } from "@/components/ui";
 import { docHref, fmtMoney } from "@/lib/docs-meta";
 import { cn } from "@/lib/utils";
 import { requireAdmin } from "@/server/auth/dal";
-import { cashCheck, raiseCashAlerts, RANGES, type CashRange } from "@/server/cash-check";
+import { PeriodFilterBar } from "@/components/PeriodFilterBar";
+import { periodPresets, periodText, resolvePeriod } from "@/lib/period";
+import { cashCheck, raiseCashAlerts } from "@/server/cash-check";
+import { today } from "@/server/util";
 
-export const metadata: Metadata = { title: "Cash check · DMS" };
+export const metadata: Metadata = { title: "Cash check · Bayyan" };
 
 const one = (v: string | string[] | undefined) => (typeof v === "string" ? v : "");
 const age = (h: number) => (h < 1 ? `${Math.max(1, Math.round(h * 60))} min` : h < 48 ? `${Math.floor(h)} h` : `${Math.floor(h / 24)} days`);
@@ -19,10 +22,13 @@ export default async function CashCheckPage({ searchParams }: { searchParams: Pr
   const admin = await requireAdmin();
   await connection();
   const sp = await searchParams;
-  const range = (RANGES.some((r) => r.key === one(sp.range)) ? one(sp.range) : "today") as CashRange;
+  const t = today();
+  // Old links used ?range=7d / 30d.
+  const legacy = { "7d": "week", "30d": "month", yesterday: "yesterday" }[one(sp.range)];
+  const range = resolvePeriod(legacy && !sp.period ? { period: legacy } : sp, t, true);
   await raiseCashAlerts(admin.distributorId);
-  const data = await cashCheck(admin.distributorId, range);
-  const label = RANGES.find((r) => r.key === range)!.label.toLowerCase();
+  const data = await cashCheck(admin.distributorId, { from: range.from, to: range.to });
+  const label = range.period === "today" || range.period === "yesterday" ? range.period : range.period === "all" ? "all time" : periodText(range);
 
   return (
     <div className="space-y-5">
@@ -40,6 +46,8 @@ export default async function CashCheckPage({ searchParams }: { searchParams: Pr
         }
       />
 
+      <PeriodFilterBar action="/deliveries/cash" presets={periodPresets(t, true)} value={range} resetHref={range.period !== "today" ? "/deliveries/cash" : null} />
+
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Summary label={`Collected · ${label}`} value={fmtMoney(data.totals.collected)} hint="Taken at shops" />
         <Summary label={`Handed in · ${label}`} value={fmtMoney(data.totals.received)} hint="Booked as received" tone="green" />
@@ -53,7 +61,6 @@ export default async function CashCheckPage({ searchParams }: { searchParams: Pr
       </div>
 
       <section className="overflow-hidden rounded-xl border bg-card shadow-xs">
-        <Chips label="Collected:" items={RANGES.map((r) => ({ key: r.key, label: r.label, href: `/deliveries/cash?range=${r.key}`, active: r.key === range }))} />
         <div className="flex gap-2 px-3 py-2.5 text-xs text-muted-foreground">
           <InfoIcon className="mt-0.5 size-3.5 shrink-0" />
           <span>

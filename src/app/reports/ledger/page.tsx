@@ -1,16 +1,18 @@
 import Link from "next/link";
 import { connection } from "next/server";
 import { ArrowLeftRightIcon, ArrowRightIcon, PackageIcon, SearchXIcon } from "lucide-react";
-import { FilterField, KpiGrid, ReportEmpty, ReportFilters, ReportLink, ReportSection, ReportTable } from "@/components/ReportKit";
+import { PeriodFilterBar } from "@/components/PeriodFilterBar";
+import { KpiGrid, ReportEmpty, ReportLink, ReportSection, ReportTable } from "@/components/ReportKit";
 import { Badge, Chips, PageHeader, Pager, Summary, withParams } from "@/components/ui";
 import { docHref, fmtMoney, fmtQty, isDocKind } from "@/lib/docs-meta";
+import { fmtDay, periodParams, periodPresets, periodText, resolvePeriod } from "@/lib/period";
 import { formOptions, stockLedgerReport } from "@/server/queries";
+import { today } from "@/server/util";
 
 const BASE = "/reports/ledger";
 const n = (v: unknown) => Number(v ?? 0);
 const s = (v: unknown) => (v === null || v === undefined ? "" : String(v));
 const one = (v: string | string[] | undefined) => (typeof v === "string" ? v.trim() : "");
-const isDate = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v);
 
 /** Why stock moved, in plain words. */
 const TYPES: Record<string, { label: string; tone: "green" | "blue" | "amber" | "gray" | "red" }> = {
@@ -21,22 +23,18 @@ const TYPES: Record<string, { label: string; tone: "green" | "blue" | "amber" | 
   stock_adjustment: { label: "Adjustment", tone: "red" },
 };
 
-function fmtDate(x: string) {
-  const [y, m, d] = x.split("-").map(Number);
-  if (!y || !m || !d) return x;
-  return `${d} ${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][m - 1]} ${y}`;
-}
-
 export default async function LedgerPage({ searchParams }: PageProps<"/reports/ledger">) {
   await connection();
   const sp = await searchParams;
   const item = one(sp.item);
   const place = one(sp.place);
-  const from = isDate(one(sp.from)) ? one(sp.from) : "";
-  const to = isDate(one(sp.to)) ? one(sp.to) : "";
+  const t = today();
   const type = one(sp.type) in TYPES ? one(sp.type) : "";
   const dir = one(sp.dir) === "in" || one(sp.dir) === "out" ? (one(sp.dir) as "in" | "out") : "";
   const page = Math.max(1, Number(one(sp.page)) || 1);
+  // Opens on today. A link that already picks an item or place (e.g. from an item page) shows all time.
+  const range = resolvePeriod(sp, t, true, item || place || type || dir ? "all" : "today");
+  const { from, to } = range;
 
   const filter = {
     itemId: Number(item) || undefined,
@@ -52,7 +50,7 @@ export default async function LedgerPage({ searchParams }: PageProps<"/reports/l
   if (!data.rows.length && data.total > 0) data = await stockLedgerReport({ ...filter, page: Math.ceil(data.total / data.pageSize) });
   const { rows, total, pageSize, byType, balance, page: pg } = data;
   const pages = Math.max(1, Math.ceil(total / pageSize));
-  const cur = { item, place, from, to, type, dir };
+  const cur = { item, place, ...periodParams(range), type, dir };
   const href = (patch: Record<string, string | number | null>) => withParams(BASE, cur, patch);
 
   const sum = (k: string) => byType.reduce((t, r) => t + n(r[k]), 0);
@@ -63,6 +61,7 @@ export default async function LedgerPage({ searchParams }: PageProps<"/reports/l
   // Pieces only add up for one item; across items show value.
   const qtyText = (q: number) => (itemOpt ? fmtQty(q, ppc) : `${q.toLocaleString("en-PK")} pcs`);
   const anyFilter = Boolean(item || place || from || to || type || dir);
+  const canReset = Boolean(item || place || type || dir || range.period !== "today");
 
   return (
     <>
@@ -77,44 +76,28 @@ export default async function LedgerPage({ searchParams }: PageProps<"/reports/l
       />
 
       {/* ───── Filters ───── */}
-      <ReportFilters
-        action={BASE}
-        hidden={{ type, dir }}
-        resetHref={BASE}
-        canReset={anyFilter}
-        summary={[itemOpt?.name, placeOpt?.name, from || to ? `${from ? fmtDate(from) : "Start"} – ${to ? fmtDate(to) : "today"}` : ""].filter(Boolean).join(" · ") || undefined}
-      >
-        <FilterField label="Item" size="lg">
-          <select name="item" defaultValue={item} className="input">
-            <option value="">All items</option>
-            {opts.items.map((i) => (
-              <option key={i.id} value={i.id}>
-                {i.name} ({i.code})
-              </option>
-            ))}
-          </select>
-        </FilterField>
-        <FilterField label="Place">
-          <select name="place" defaultValue={place} className="input">
-            <option value="">All places</option>
-            {opts.warehouses.map((w) => (
-              <option key={w.id} value={w.id}>
-                {w.name}
-              </option>
-            ))}
-          </select>
-        </FilterField>
-        <FilterField label="From" size="sm">
-          <input type="date" name="from" defaultValue={from} className="input" />
-        </FilterField>
-        <FilterField label="To" size="sm">
-          <input type="date" name="to" defaultValue={to} className="input" />
-        </FilterField>
-      </ReportFilters>
+      <PeriodFilterBar action={BASE} presets={periodPresets(t, true)} value={range} hidden={{ type, dir }} resetHref={canReset ? BASE : null}>
+        <select key={`i-${item}`} name="item" defaultValue={item} className="input !flex-[2_1_16rem]" aria-label="Item">
+          <option value="">All items</option>
+          {opts.items.map((i) => (
+            <option key={i.id} value={i.id}>
+              {i.name} ({i.code})
+            </option>
+          ))}
+        </select>
+        <select key={`p-${place}`} name="place" defaultValue={place} className="input" aria-label="Place">
+          <option value="">All places</option>
+          {opts.warehouses.map((w) => (
+            <option key={w.id} value={w.id}>
+              {w.name}
+            </option>
+          ))}
+        </select>
+      </PeriodFilterBar>
 
       {/* ───── Totals ───── */}
       <KpiGrid>
-        <Summary label="Movements" value={moves.toLocaleString("en-PK")} hint={anyFilter ? "Matching your filters" : "All time"} href={href({ dir: null, type: null })} active={!dir && !type} />
+        <Summary label="Movements" value={moves.toLocaleString("en-PK")} hint={periodText(range)} href={href({ dir: null, type: null })} active={!dir && !type} />
         <Summary
           label="Stock in"
           value={fmtMoney(sum("in_value"))}
@@ -202,7 +185,7 @@ export default async function LedgerPage({ searchParams }: PageProps<"/reports/l
                 return (
                   <tr key={s(r.id)} className={rev ? "bg-muted/40 text-muted-foreground" : ""}>
                     <td className="whitespace-nowrap">
-                      <div>{fmtDate(s(r.doc_date))}</div>
+                      <div>{fmtDay(s(r.doc_date))}</div>
                       <div className="text-xs text-muted-foreground">
                         {new Date(s(r.posted_at)).toLocaleTimeString("en-PK", { hour: "2-digit", minute: "2-digit" })}
                       </div>

@@ -2,6 +2,7 @@
 
 import { useState, useTransition, type FormEvent } from "react";
 import { acceptLinkAction, loginAction, signUpAction, type AuthResult } from "@/app/auth-actions";
+import { ROLE_LABEL, type Role } from "@/lib/roles";
 import { toast } from "@/lib/toast";
 import { FormAlert, PendingButton } from "./FormBits";
 import { PasswordInput } from "./PasswordInput";
@@ -32,7 +33,51 @@ function useSubmit(run: () => Promise<AuthResult>, onOk: () => void, okMsg: stri
 export function LoginForm({ next }: { next: string }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const { error, pending, submit } = useSubmit(() => loginAction({ email, password }), () => go(next), "Signed in");
+  const [error, setError] = useState<string | null>(null);
+  const [pending, start] = useTransition();
+  /** Set when the login has more than one role: ask which one before signing in. */
+  const [choose, setChoose] = useState<Role[] | null>(null);
+  const [picked, setPicked] = useState<Role | null>(null);
+
+  const send = (role?: Role) => {
+    setError(null);
+    setPicked(role ?? null);
+    start(async () => {
+      const res = await loginAction({ email, password, role });
+      if (res.ok) {
+        toast.success("Signed in");
+        go(next === "/" ? res.home : next);
+      } else if ("choose" in res) {
+        setChoose(res.choose);
+      } else {
+        setError(res.error);
+        toast.error(res.error);
+      }
+    });
+  };
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    send();
+  };
+
+  if (choose)
+    return (
+      <div className="space-y-4">
+        <FormAlert>{error}</FormAlert>
+        <p className="text-sm font-medium">Sign in as</p>
+        <div className="grid gap-2">
+          {choose.map((r) => (
+            <PendingButton key={r} type="button" pending={pending && picked === r} pendingLabel="Signing in…" disabled={pending} className="h-11 w-full" onClick={() => send(r)}>
+              {ROLE_LABEL[r]}
+            </PendingButton>
+          ))}
+        </div>
+        <button type="button" className="btn w-full" disabled={pending} onClick={() => setChoose(null)}>
+          Back
+        </button>
+      </div>
+    );
+
   return (
     <form onSubmit={submit} className="space-y-4">
       <FormAlert>{error}</FormAlert>

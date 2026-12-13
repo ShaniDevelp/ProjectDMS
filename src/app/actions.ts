@@ -7,9 +7,11 @@ import { authorize } from "@/server/auth/dal";
 import { docInfo, logActivity, logDoc, markRead, masterName } from "@/server/activity";
 import { deleteDraft } from "@/server/drafts";
 import * as inv from "@/server/inventory";
+import { addNewItemStock, parseItemStock } from "@/server/item-stock";
 import * as masters from "@/server/masters";
 import * as pur from "@/server/purchasing";
 import { getDoc, invoicePrintData } from "@/server/queries";
+import { getBusiness } from "@/server/business";
 import * as sel from "@/server/selling";
 
 export type { ActionResult };
@@ -83,6 +85,27 @@ export async function createDocAction(kind: DocKind, input: unknown, submit: boo
   }
 }
 
+/** New purchase order with "Receive goods": the order, confirmed, plus its goods receipt, submitted. Returns the receipt. */
+export async function receivePurchaseOrderAction(input: unknown): Promise<ActionResult> {
+  let grnId: number | undefined;
+  try {
+    await authorize("admin");
+    const { po, grn } = await pur.createPurchaseOrderReceived(input);
+    await logDoc("submitted", "purchase_order", po.id);
+    grnId = grn.id;
+    await pur.submitGrn(grn.id);
+    await logDoc("submitted", "grn", grn.id);
+    return { ok: true, id: grn.id };
+  } catch (e) {
+    const res = toError(e);
+    if (grnId && !res.ok) {
+      await logDoc("created", "grn", grnId, undefined, `Could not submit: ${res.error}`);
+      return { ok: false, error: `Order confirmed and goods receipt saved as draft, but it could not be submitted: ${res.error}`, id: grnId };
+    }
+    return res;
+  }
+}
+
 export async function docAction(kind: DocKind, id: number, action: "submit" | "cancel" | "delete" | "close" | "reopen"): Promise<ActionResult> {
   try {
     await authorize("admin");
@@ -120,14 +143,25 @@ export async function saveMasterAction(
 ): Promise<{ ok: true; id?: number; row?: Record<string, unknown> } | { ok: false; error: string }> {
   try {
     await authorize("admin");
+    // New item with "Add to stock": checked first, posted after the item is saved.
+    const stock = kind === "items" && !id ? await parseItemStock(input) : null;
     const row = (await SAVE[kind](input, id)) as Record<string, unknown> | undefined;
     const rowId = row ? Number(row.id) : id;
+    const stockDoc = stock && rowId ? await addNewItemStock(rowId, stock) : null;
     await logActivity({ action: id ? "updated" : "added", entityKind: kind, entityId: rowId, ref: row?.name ? String(row.name) : null });
+    if (stockDoc) await logDoc("submitted", stockDoc.kind, stockDoc.id);
     return { ok: true, id: row ? Number(row.id) : undefined, row: row ? JSON.parse(JSON.stringify(row)) : undefined };
   } catch (e) {
     const res = toError(e);
     return res.ok ? { ok: false, error: "Unknown error" } : { ok: false, error: res.error };
   }
+}
+
+/** Suppliers and warehouses for "Add to stock" on the new-item form. */
+export async function itemStockOptionsAction(): Promise<{ suppliers: { id: number; name: string }[]; warehouses: { id: number; name: string }[] }> {
+  await authorize("admin");
+  const o = await masters.stockPickOptions();
+  return o;
 }
 
 export async function deleteMasterAction(kind: MasterKind, id: number): Promise<ActionResult> {
@@ -183,7 +217,7 @@ export async function invoicePrintsAction(ids: number[]): Promise<{ ok: true; sh
     if (!list.length) return { ok: false, error: "Choose at least one invoice" };
     const docs = (await Promise.all(list.map((id) => getDoc("sales_invoice", id)))).filter((d) => d !== null);
     if (!docs.length) return { ok: false, error: "Invoice not found" };
-    return { ok: true, sheets: await Promise.all(docs.map((d) => invoicePrintData(d, admin.distributorName))) };
+    return { ok: true, sheets: await Promise.all(docs.map(async (d) => invoicePrintData(d, await getBusiness(admin.distributorId)))) };
   } catch (e) {
     const res = toError(e);
     return { ok: false, error: res.ok ? "Something went wrong" : res.error };

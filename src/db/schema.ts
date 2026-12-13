@@ -21,6 +21,8 @@ const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () =>
 // numeric columns come back as strings; services convert with toNum().
 const money = (name: string) => numeric(name, { precision: 14, scale: 2 });
 const rate = (name: string) => numeric(name, { precision: 14, scale: 4 });
+/** A percentage, 0–100. */
+const pct = (name: string) => numeric(name, { precision: 5, scale: 2 }).notNull().default("0");
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
 
 // ───────────────────────── tenancy & auth ─────────────────────────
@@ -31,6 +33,13 @@ const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull(
 export const distributors = pgTable("distributors", {
   id: serial("id").primaryKey(),
   name: text("name").notNull(),
+  /** Printed on invoices. */
+  address: text("address"),
+  phone: text("phone"),
+  licenseNo: text("license_no"),
+  ntn: text("ntn"),
+  /** Free text printed under the items: warranty (Form 2A), notes, terms. */
+  invoiceFooter: text("invoice_footer"),
   active: boolean("active").notNull().default(true),
   createdAt: createdAt(),
 });
@@ -46,7 +55,10 @@ export const users = pgTable(
     name: text("name").notNull(),
     /** Stored lowercased. One email = one login across the whole platform. */
     email: text("email").notNull(),
+    /** Main role (the first of `roles`). */
     role: text("role", { enum: USER_ROLES }).notNull(),
+    /** Every role this login may use (salesperson + delivery can be combined). A DB trigger keeps `role` inside it. */
+    roles: text("roles", { enum: USER_ROLES }).array().notNull().default(sql`'{}'`),
     /** invited = no password yet (waiting for the invite link to be used). */
     status: text("status", { enum: ["invited", "active", "disabled"] }).notNull().default("invited"),
     passwordHash: text("password_hash"),
@@ -65,6 +77,8 @@ export const sessions = pgTable(
   {
     id: serial("id").primaryKey(),
     userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    /** The role picked at sign-in or by switching. Falls back to the user's main role when no longer allowed. */
+    role: text("role", { enum: USER_ROLES }),
     /** sha256 of the cookie token; the token itself is never stored. */
     tokenHash: text("token_hash").notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
@@ -138,8 +152,12 @@ export const items = pgTable("items", {
   id: serial("id").primaryKey(),
   code: text("code").notNull(),
   name: text("name").notNull(),
+  /** Generic (salt) name, e.g. "Ceftriaxone" for "Ivax 2gm". */
+  genericName: text("generic_name"),
   pcsPerCarton: integer("pcs_per_carton").notNull().default(1),
   hasBatch: boolean("has_batch").notNull().default(false),
+  /** Sale tax % charged on this item (0 for most medicines). */
+  salesTaxPct: pct("sales_tax_pct"),
   /** Default rates are per PIECE. */
   buyRate: rate("buy_rate").notNull().default("0"),
   sellRate: rate("sell_rate").notNull().default("0"),
@@ -199,6 +217,8 @@ export const salespersons = pgTable("salespersons", {
   name: text("name").notNull(),
   phone: text("phone"),
   role: text("role", { enum: USER_ROLES }).notNull().default("salesperson"),
+  /** Every role of this employee; `role` is the first. A DB trigger keeps `role` inside it. */
+  roles: text("roles", { enum: USER_ROLES }).array().notNull().default(sql`'{}'`),
   active: boolean("active").notNull().default(true),
 }, (t) => [uniqueIndex("salespersons_dist_name_uq").on(t.distributorId, t.name)]);
 
@@ -222,6 +242,11 @@ export const customers = pgTable("customers", {
   ownerName: text("owner_name"),
   phone: text("phone"),
   address: text("address"),
+  /** Drug sale licence no. and owner CNIC, printed on invoices. */
+  licenseNo: text("license_no"),
+  cnic: text("cnic"),
+  /** Advance withholding tax (236H) % collected on each sale: e.g. 0.5 for an active-taxpayer shop. */
+  awhPct: pct("awh_pct"),
   territoryId: integer("territory_id").references(() => territories.id),
   /** Legacy direct link (no longer edited). Only used for shops without an area; otherwise the area decides. */
   salespersonId: integer("salesperson_id").references(() => salespersons.id),
@@ -232,6 +257,9 @@ export const customers = pgTable("customers", {
   /** Lets this customer's documents pass the credit check (v1 stand-in for a Credit Controller role). */
   creditOverride: boolean("credit_override").notNull().default(false),
   blocked: boolean("blocked").notNull().default(false),
+  /** Shop location: saved from the first GPS order taken there. */
+  lat: numeric("lat", { precision: 9, scale: 6 }),
+  lng: numeric("lng", { precision: 9, scale: 6 }),
   createdAt: createdAt(),
 }, (t) => [uniqueIndex("customers_dist_name_uq").on(t.distributorId, t.name)]);
 
@@ -332,6 +360,17 @@ export const salesOrders = pgTable("sales_orders", {
   warehouseId: integer("warehouse_id").notNull().references(() => warehouses.id),
   closed: boolean("closed").notNull().default(false),
   total: money("total").notNull().default("0"),
+  /** Where a salesperson booked it: gps (phone location) or manual (typed). null = booked in the office. */
+  locType: text("loc_type", { enum: ["gps", "manual"] }),
+  lat: numeric("lat", { precision: 9, scale: 6 }),
+  lng: numeric("lng", { precision: 9, scale: 6 }),
+  locAccuracyM: integer("loc_accuracy_m"),
+  /** When the phone took the reading. */
+  locCapturedAt: timestamp("loc_captured_at", { withTimezone: true }),
+  /** The typed location (manual). */
+  locText: text("loc_text"),
+  /** Why the location looks wrong (far from the shop, made-up looking point…). The order still goes through. */
+  locFlag: text("loc_flag"),
 }, (t) => [uniqueIndex("sales_orders_dist_no_uq").on(t.distributorId, t.no)]);
 
 export const soLines = pgTable("so_lines", {
@@ -339,9 +378,20 @@ export const soLines = pgTable("so_lines", {
   id: serial("id").primaryKey(),
   soId: integer("so_id").notNull().references(() => salesOrders.id, { onDelete: "cascade" }),
   itemId: integer("item_id").notNull().references(() => items.id),
+  /** Batch the customer asked for. null = soonest expiry first (FEFO). */
+  batchId: integer("batch_id").references(() => batches.id),
   qty: integer("qty").notNull(),
   rate: rate("rate").notNull(),
   amount: money("amount").notNull(),
+  /** Trade price per piece before discount. `rate` = amount ÷ qty (net of discount, plus taxes). */
+  tp: rate("tp").notNull().default("0"),
+  discPct: pct("disc_pct"),
+  /** Sale tax % (from the item). */
+  taxPct: pct("tax_pct"),
+  /** Advance withholding (236H) % (from the customer). */
+  awhPct: pct("awh_pct"),
+  /** Free pieces (scheme). Not charged; they leave stock with the qty. */
+  bonusQty: integer("bonus_qty").notNull().default(0),
   /** SUM of submitted invoice line qty. */
   invoicedQty: integer("invoiced_qty").notNull().default(0),
 });
@@ -372,9 +422,20 @@ export const invoiceLines = pgTable("invoice_lines", {
   invoiceId: integer("invoice_id").notNull().references(() => salesInvoices.id, { onDelete: "cascade" }),
   soLineId: integer("so_line_id").references(() => soLines.id),
   itemId: integer("item_id").notNull().references(() => items.id),
+  /** Deliver from this batch only. null = soonest expiry first (FEFO). */
+  batchId: integer("batch_id").references(() => batches.id),
   qty: integer("qty").notNull(),
   rate: rate("rate").notNull(),
   amount: money("amount").notNull(),
+  /** Trade price per piece before discount. `rate` = amount ÷ qty (net of discount, plus taxes). */
+  tp: rate("tp").notNull().default("0"),
+  discPct: pct("disc_pct"),
+  /** Sale tax % (from the item). */
+  taxPct: pct("tax_pct"),
+  /** Advance withholding (236H) % (from the customer). */
+  awhPct: pct("awh_pct"),
+  /** Free pieces (scheme). Not charged; they leave stock with the qty. */
+  bonusQty: integer("bonus_qty").notNull().default(0),
   /** SUM of submitted return line qty. */
   returnedQty: integer("returned_qty").notNull().default(0),
 });

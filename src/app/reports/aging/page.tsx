@@ -81,8 +81,7 @@ export default async function AgingPage({ searchParams }: PageProps<"/reports/ag
   return (
     <>
       <PageHeader
-        title="Receivables (Aging)"
-        subtitle="Who owes you, how much, and how late. Click a box to see only those shops."
+        title="Receivables (Aging)"
         actions={
           <Link className="btn-primary" href="/docs/receipt/new">
             <PlusIcon /> Receive payment
@@ -147,8 +146,7 @@ export default async function AgingPage({ searchParams }: PageProps<"/reports/ag
         />
         <Summary
           label="Over credit limit"
-          value={matched.filter(isOver).length}
-          hint="Shops that can't buy more on credit"
+          value={matched.filter(isOver).length}
           tone={matched.some(isOver) ? "amber" : undefined}
           href={href({ show: show === "over" ? null : "over", bucket: null })}
           active={show === "over"}

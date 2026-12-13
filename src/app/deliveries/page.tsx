@@ -11,7 +11,7 @@ export default async function DeliveriesPage() {
   const data = await adminDeliveryData(admin);
   return (
     <>
-      <PageHeader title="Deliveries" subtitle="Hand orders to your delivery men and watch them deliver, live." />
+      <PageHeader title="Deliveries" />
       <DeliveryBoard initial={data} />
     </>
   );

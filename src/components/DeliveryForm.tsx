@@ -1,6 +1,6 @@
 "use client";
 
-import { BanknoteIcon, CheckIcon, CircleAlertIcon, CircleCheckIcon, CircleXIcon, ClockIcon, CoinsIcon, InfoIcon, Loader2Icon, PackageCheckIcon, PackageXIcon, Undo2Icon, type LucideIcon } from "lucide-react";
+import { BanknoteIcon, CheckIcon, CircleAlertIcon, CircleCheckIcon, CircleXIcon, ClockIcon, CoinsIcon, Loader2Icon, PackageCheckIcon, PackageXIcon, Undo2Icon, type LucideIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState, useTransition, type ReactNode } from "react";
 import { completeDeliveryAction } from "@/app/delivery-actions";
@@ -13,9 +13,9 @@ import { flashHref } from "./Flash";
 type Line = { id: number; item: string; code: string; ppc: number; planned: number; rate: number };
 
 const PAY = [
-  ["full", "Paid in full", "Money taken now"],
-  ["credit", "Credit", "Shop pays later"],
-  ["part", "Part paid", "Some now, rest later"],
+  ["full", "Paid in full"],
+  ["credit", "Credit"],
+  ["part", "Part paid"],
 ] as const;
 
 const PAY_ICON: Record<(typeof PAY)[number][0], LucideIcon> = { full: BanknoteIcon, credit: ClockIcon, part: CoinsIcon };
@@ -34,7 +34,6 @@ function Choice({
   onPick,
   icon: Icon,
   title,
-  desc,
   tone,
   compact,
 }: {
@@ -42,9 +41,7 @@ function Choice({
   onPick: () => void;
   icon: LucideIcon;
   title: string;
-  desc: string;
   tone: keyof typeof TONE;
-  /** Payment row: three across on a phone, so the description hides until sm. */
   compact?: boolean;
 }) {
   const t = TONE[tone];
@@ -65,7 +62,6 @@ function Choice({
       </span>
       <span className="min-w-0 flex-1">
         <span className={cn("block text-sm font-semibold", selected ? "text-foreground" : "text-foreground/90")}>{title}</span>
-        <span className={cn("block text-xs text-muted-foreground", compact && "hidden sm:block")}>{desc}</span>
       </span>
       <span
         aria-hidden
@@ -181,16 +177,16 @@ export function DeliveryForm({
 
   return (
     <div className="space-y-4 pb-32">
-      <Section title="Delivery" subtitle={`${isInvoice ? `Invoice ${invoiceNo ?? ""}. ` : ""}Choose what happened.`}>
+      <Section title="Delivery" subtitle={isInvoice ? `Invoice ${invoiceNo ?? ""}` : undefined}>
         <div className="grid grid-cols-1 gap-2.5 border-b p-3 sm:grid-cols-3" role="radiogroup" aria-label="Delivery result">
           {(
             [
-              ["all", "All delivered", "Everything reached the shop", CircleCheckIcon, "green"],
-              ["returns", "Some returned", "Delivered, but some goods came back", Undo2Icon, "amber"],
-              ["none", "Nothing delivered", "Whole order came back", CircleXIcon, "red"],
+              ["all", "All delivered", CircleCheckIcon, "green"],
+              ["returns", "Some returned", Undo2Icon, "amber"],
+              ["none", "Nothing delivered", CircleXIcon, "red"],
             ] as const
-          ).map(([v, title, desc, icon, tone]) => (
-            <Choice key={v} selected={dmode === v} onPick={() => pickMode(v)} icon={icon} title={title} desc={desc} tone={tone} />
+          ).map(([v, title, icon, tone]) => (
+            <Choice key={v} selected={dmode === v} onPick={() => pickMode(v)} icon={icon} title={title} tone={tone} />
           ))}
         </div>
         <ul className="divide-y">
@@ -254,11 +250,11 @@ export function DeliveryForm({
         </p>
       )}
       {anything && !settled && (
-        <Section title="Payment status" subtitle={isInvoice ? "How much did the shop pay you? It is recorded against this invoice." : "How much did the shop pay you for this delivery?"}>
+        <Section title="Payment status">
           <div className="space-y-3 p-3 sm:p-4">
             <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Payment">
-              {PAY.map(([v, title, desc]) => (
-                <Choice key={v} compact selected={mode === v} onPick={() => setMode(v)} icon={PAY_ICON[v]} title={title} desc={desc} tone="blue" />
+              {PAY.map(([v, title]) => (
+                <Choice key={v} compact selected={mode === v} onPick={() => setMode(v)} icon={PAY_ICON[v]} title={title} tone="blue" />
               ))}
             </div>
             {mode !== "credit" && (
@@ -319,14 +315,7 @@ export function DeliveryForm({
               ) : null,
             )}
           </ul>
-          <p className="mt-1 text-xs">This is saved as a Sales Return against the invoice. The invoice is reduced and the goods go back to stock (damaged ones are only credited).</p>
         </section>
-      )}
-      {isInvoice && !anything && (
-        <p className="flex items-start gap-2 rounded-xl border bg-muted px-4 py-3 text-sm text-muted-foreground">
-          <InfoIcon className="mt-0.5 size-4 shrink-0" />
-          Nothing is changed on the invoice. The office will be told and can send it out again.
-        </p>
       )}
 
       <label className="block">

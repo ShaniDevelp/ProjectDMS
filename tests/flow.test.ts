@@ -212,6 +212,52 @@ describe("selling", () => {
     await expect(submitSalesInvoice(inv2.id)).rejects.toThrow(/more than ordered/);
   });
 
+  it("a picked batch is sold instead of the soonest-expiring one, and carries from order to invoice", async () => {
+    await receive(s.oil.id, 10, 2500, "LATE", addDays(today(), 90));
+    await receive(s.oil.id, 10, 2500, "EARLY", addDays(today(), 30));
+    await receive(s.oil.id, 5, 2500, "DEAD", addDays(today(), -1));
+    const late = (await db.execute<{ id: number }>(sql`SELECT id FROM batches WHERE batch_no = 'LATE'`)).rows[0].id;
+    const dead = (await db.execute<{ id: number }>(sql`SELECT id FROM batches WHERE batch_no = 'DEAD'`)).rows[0].id;
+
+    // Order asks for LATE; billing the order sells from LATE, not EARLY.
+    const so = await createSalesOrder({ customerId: s.shop.id, warehouseId: s.godown.id, lines: [{ itemId: s.oil.id, batchId: late, qty: 4, rate: 2800 }] });
+    const res = await submitAndInvoiceSalesOrder(so.id);
+    expect(res.invoiceError).toBeUndefined();
+    expect(await batchQty("LATE", s.godown.id)).toBe(6);
+    expect(await batchQty("EARLY", s.godown.id)).toBe(10);
+
+    // More than the picked batch has: refused (no silent spill into another batch).
+    const big = await createSalesInvoice({ customerId: s.shop.id, warehouseId: s.godown.id, lines: [{ itemId: s.oil.id, batchId: late, qty: 7, rate: 2800 }] });
+    await expect(submitSalesInvoice(big.id)).rejects.toThrow(/Not enough stock in batch LATE/);
+    // An expired batch can't be picked; another item's batch is rejected up front.
+    const old = await createSalesInvoice({ customerId: s.shop.id, warehouseId: s.godown.id, lines: [{ itemId: s.oil.id, batchId: dead, qty: 1, rate: 2800 }] });
+    await expect(submitSalesInvoice(old.id)).rejects.toThrow(/expired/);
+    await expect(
+      createSalesOrder({ customerId: s.shop.id, warehouseId: s.godown.id, lines: [{ itemId: s.tea.id, batchId: late, qty: 1, rate: 1000 }] }),
+    ).rejects.toThrow(/does not belong/);
+  });
+
+  it("invoice columns: T.P − Disc % = Net Rate, + sale tax + AWH; bonus leaves stock free of charge", async () => {
+    await receive(s.tea.id, 50, 900);
+    const shop = await saveCustomer({ name: "Tax Shop", customerType: "Retail shop", ownerName: "O", phone: "0300-7654321", address: "Road", creditLimit: "", creditDays: 7, awhPct: 0.5 });
+    // 10 pcs at T.P 200 less 5% = Net Rate 190 → 1900; sale tax 10% = 190; AWH 0.5% of 2090 = 10.45 → 2100.45. Bonus 2.
+    const so = await createSalesOrder({
+      customerId: shop.id,
+      warehouseId: s.godown.id,
+      lines: [{ itemId: s.tea.id, qty: 10, tp: 200, discPct: 5, taxPct: 10, bonusQty: 2 }],
+    });
+    const [sl] = await db.select().from(soLines).where(eq(soLines.soId, so.id));
+    expect(toNum(sl.awhPct)).toBe(0.5); // from the customer
+    expect(toNum(sl.amount)).toBe(2100.45);
+    expect(toNum(sl.rate)).toBe(210.045); // effective price per paid piece
+
+    const res = await submitAndInvoiceSalesOrder(so.id);
+    expect(res.invoiceError).toBeUndefined();
+    expect(await invoiceOutstanding(res.invoice!.id)).toBe(2100.45);
+    const [bal] = await db.select().from(stockBalances).where(and(eq(stockBalances.itemId, s.tea.id), eq(stockBalances.warehouseId, s.godown.id)));
+    expect(bal.qty).toBe(38); // 50 − 10 sold − 2 bonus
+  });
+
   it("expired-only stock cannot be sold", async () => {
     await receive(s.oil.id, 5, 2500, "DEAD", addDays(today(), -1));
     const inv = await createSalesInvoice({ customerId: s.shop.id, warehouseId: s.godown.id, lines: [{ itemId: s.oil.id, qty: 1, rate: 2800 }] });

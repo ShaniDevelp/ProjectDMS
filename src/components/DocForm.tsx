@@ -4,14 +4,17 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { CircleAlertIcon, Loader2Icon, PlusIcon, XIcon } from "lucide-react";
 import { useCallback, useMemo, useState, useTransition, type ReactNode } from "react";
-import { createDocAction } from "@/app/actions";
+import { createDocAction, receivePurchaseOrderAction } from "@/app/actions";
+import { Checkbox } from "@/components/ui/checkbox";
 import { toast } from "@/lib/toast";
 import { createRepOrderAction } from "@/app/rep-actions";
 import { DOC_META, docHref, fmtMoney, fmtQty, rateLabel, type DocKind } from "@/lib/docs-meta";
 import type { FormOptions, Prefill } from "@/server/queries";
+import { priceLine } from "@/lib/pricing";
 import { PendingAttachments, uploadFiles } from "./Attachments";
 import { MasterForm } from "./MasterForm";
 import { Modal } from "./Modal";
+import { locReady, locStale, OrderLocation, readGps, type OrderLoc } from "./OrderLocation";
 
 type LineMode = "items" | "grn" | "bill" | "return" | "transfer" | "adjust" | null;
 
@@ -30,6 +33,13 @@ type Line = {
   freeMode: "extra" | "included";
   batchNo: string;
   expiry: string;
+  /** Sales: the batch to sell from. "" = the soonest-expiring batch in stock (see lineBatch). */
+  batchId: string;
+  /** Sales: free pieces, discount %, sale tax %, AWH %. (`rate` holds the T.P per piece.) */
+  bonus: string;
+  disc: string;
+  tax: string;
+  awh: string;
   sourceId: number | null;
   maxQty: number | null;
   condition: "good" | "damaged";
@@ -53,15 +63,15 @@ const CFG: Record<DocKind, { lines: LineMode; rate: "sell" | "buy" | null; fixed
 const ADD = "__add__";
 
 type QuickKind = "customers" | "suppliers" | "salespersons" | "warehouses" | "items";
-const QUICK: Record<QuickKind, { title: string; option: string; subtitle: string }> = {
-  customers: { title: "New customer (shop)", option: "+ Add new customer…", subtitle: "Saved to Setup → Customers and selected here." },
-  suppliers: { title: "New supplier", option: "+ Add new supplier…", subtitle: "Saved to Setup → Suppliers and selected here." },
-  salespersons: { title: "New salesperson", option: "+ Add new salesperson…", subtitle: "Saved to Setup → Employees and selected here." },
-  warehouses: { title: "New warehouse", option: "+ Add new warehouse…", subtitle: "Saved to Setup → Warehouses and selected here." },
-  items: { title: "New item", option: "+ Add new item…", subtitle: "Saved to Setup → Items and selected on this line." },
+const QUICK: Record<QuickKind, { title: string; option: string }> = {
+  customers: { title: "New customer (shop)", option: "+ Add new customer…" },
+  suppliers: { title: "New supplier", option: "+ Add new supplier…" },
+  salespersons: { title: "New salesperson", option: "+ Add new salesperson…" },
+  warehouses: { title: "New warehouse", option: "+ Add new warehouse…" },
+  items: { title: "New item", option: "+ Add new item…" },
 };
 
-type Lists = Omit<FormOptions, "stock" | "batches" | "customerTypes">;
+type Lists = Omit<FormOptions, "stock" | "batches" | "customerTypes" | "allBatches">;
 type ItemOpt = Lists["items"][number];
 type CustomerOpt = Lists["customers"][number];
 
@@ -77,6 +87,8 @@ function toOption(kind: QuickKind, r: Record<string, unknown>) {
         id,
         name,
         code: String(r.code ?? ""),
+        generic_name: r.genericName ? String(r.genericName) : null,
+        sales_tax_pct: num(r.salesTaxPct),
         pcs_per_carton: num(r.pcsPerCarton) || 1,
         has_batch: Boolean(r.hasBatch),
         buy_rate: num(r.buyRate),
@@ -86,6 +98,7 @@ function toOption(kind: QuickKind, r: Record<string, unknown>) {
       return {
         id,
         name,
+        awh_pct: num(r.awhPct),
         salesperson_id: r.salespersonId ? Number(r.salespersonId) : null,
         credit_limit: r.creditLimit === null || r.creditLimit === undefined ? null : num(r.creditLimit),
         credit_days: num(r.creditDays),
@@ -118,6 +131,11 @@ const blankLine = (): Line => ({
   freeMode: "extra",
   batchNo: "",
   expiry: "",
+  batchId: "",
+  bonus: "",
+  disc: "",
+  tax: "",
+  awh: "",
   sourceId: null,
   maxQty: null,
   condition: "good",
@@ -137,7 +155,7 @@ export function DocForm({
   options: FormOptions;
   prefill: Prefill | null;
   /** Starting values from the URL, e.g. ?customer=5 from the customer ledger. */
-  defaults?: { customerId?: string; supplierId?: string };
+  defaults?: { customerId?: string; supplierId?: string; /** Lines to start with, e.g. a purchase order for stock a sales order is short of. */ lines?: { itemId: string; qty: number }[] };
 }) {
   const router = useRouter();
   const cfg = CFG[kind];
@@ -194,7 +212,12 @@ export function DocForm({
           itemId,
           ctn: p > 1 ? String(Math.floor(q / p) || "") : "",
           pcs: p > 1 ? String(q % p || "") : String(q || ""),
-          rate: String(Number(l.rate ?? 0)),
+          rate: String(Number(l.tp ?? l.rate ?? 0)),
+          batchId: l.batch_id ? String(l.batch_id) : "",
+          bonus: Number(l.bonus_qty) ? String(Number(l.bonus_qty)) : "",
+          disc: Number(l.disc_pct) ? String(Number(l.disc_pct)) : "",
+          tax: Number(l.tax_pct) ? String(Number(l.tax_pct)) : "",
+          awh: Number(l.awh_pct) ? String(Number(l.awh_pct)) : "",
           sourceId: Number(l.po_line_id ?? l.grn_line_id ?? l.so_line_id ?? l.invoice_line_id),
           maxQty: l.max_qty !== undefined ? Number(l.max_qty) : null,
           ...(() => {
@@ -203,6 +226,22 @@ export function DocForm({
           })(),
         };
       });
+    }
+    if (cfg.lines && defaults?.lines?.length) {
+      const start = defaults.lines.filter((d) => itemById.has(d.itemId) && d.qty > 0);
+      if (start.length)
+        return start.map((d) => {
+          const it = itemById.get(d.itemId)!;
+          const p = it.pcs_per_carton || 1;
+          const rate = cfg.rate === "sell" ? it.sell_rate : cfg.rate === "buy" ? it.buy_rate : 0;
+          return {
+            ...blankLine(),
+            itemId: d.itemId,
+            ctn: p > 1 ? String(Math.floor(d.qty / p) || "") : "",
+            pcs: p > 1 ? String(d.qty % p || "") : String(d.qty),
+            rate: rate ? String(rate) : "",
+          };
+        });
     }
     return cfg.lines ? [blankLine()] : [];
   });
@@ -219,7 +258,13 @@ export function DocForm({
   const paidOf = (l: Line) => (hasFree && l.freeMode === "included" ? Math.max(0, qtyOf(l) - freeOf(l)) : qtyOf(l));
   /** Pieces that go into stock. */
   const stockOf = (l: Line) => paidOf(l) + freeOf(l);
-  const amountOf = (l: Line) => paidOf(l) * (Number(l.rate) || 0);
+  const isSale = kind === "sales_order" || kind === "sales_invoice";
+  /** Sales line money: T.P − Disc % = Net Rate; + Sale Tax + AWH = Net Amount (see lib/pricing). */
+  const priceOf = (l: Line) =>
+    priceLine({ qty: qtyOf(l), tp: Number(l.rate) || 0, discPct: Number(l.disc) || 0, taxPct: Number(l.tax) || 0, awhPct: Number(l.awh) || 0, bonus: Number(l.bonus) || 0 });
+  const amountOf = (l: Line) => (isSale ? priceOf(l).amount : paidOf(l) * (Number(l.rate) || 0));
+  /** Pieces that leave stock: sales also ship the bonus. */
+  const outOf = (l: Line) => qtyOf(l) + (isSale ? Number(l.bonus) || 0 : 0);
   const total = lines.reduce((s, l) => s + amountOf(l), 0);
   // Sales invoice: always "Pending" when made, even for a cash-only shop. The delivery man collects on delivery and the
   // office books the receipt then, so nothing is paid here.
@@ -229,23 +274,66 @@ export function DocForm({
   const stockWh = kind === "stock_transfer" ? head.fromWarehouseId : head.warehouseId;
   const available = (itemId: string) =>
     options.stock.find((s) => String(s.item_id) === itemId && String(s.warehouse_id) === stockWh)?.qty ?? 0;
+  /** Batches of an item with stock in the selling warehouse, soonest expiry first. */
+  const batchesOf = (itemId: string) => options.batches.filter((b) => String(b.item_id) === itemId && String(b.warehouse_id) === stockWh);
+  const isExpired = (b: { days_left: number | null }) => b.days_left !== null && b.days_left < 0;
+  /** Sales lines can pick a batch; stock then means that batch only. */
+  const picksBatch = kind === "sales_order" || kind === "sales_invoice";
+  /** The batch a sales line sells from: the one picked, else the soonest-expiring one in stock here. */
+  const lineBatch = (l: Line) => {
+    if (!picksBatch || !itemById.get(l.itemId)?.has_batch) return "";
+    return l.batchId || String(batchesOf(l.itemId).find((b) => !isExpired(b))?.id ?? "");
+  };
+  const availableFor = (l: Line) => {
+    const b = lineBatch(l);
+    return b ? (batchesOf(l.itemId).find((x) => String(x.id) === b)?.qty ?? 0) : available(l.itemId);
+  };
+  /** "+ Another batch": a new line for the same item right below, to sell from a second batch. */
+  const splitLine = (l: Line) =>
+    setLines((ls) => {
+      const i = ls.findIndex((x) => x.key === l.key);
+      const taken = new Set(ls.filter((x) => x.itemId === l.itemId).map(lineBatch));
+      const next = batchesOf(l.itemId).find((b) => !isExpired(b) && !taken.has(String(b.id)));
+      const line: Line = { ...blankLine(), itemId: l.itemId, rate: l.rate, batchId: next ? String(next.id) : "" };
+      return [...ls.slice(0, i + 1), line, ...ls.slice(i + 1)];
+    });
 
   /** Goods leave (or are promised) here, so the quantity must be in stock. */
-  const checksStock = !rep && (kind === "sales_order" || kind === "sales_invoice" || kind === "stock_transfer");
-  const lacksStock = (l: Line) => checksStock && !!l.itemId && qtyOf(l) > available(l.itemId);
+  // A sales order may be booked without enough stock: it is confirmed, and the invoice waits until stock arrives.
+  const checksStock = !rep && (kind === "sales_invoice" || kind === "stock_transfer");
+  const lacksStock = (l: Line) => checksStock && !!l.itemId && outOf(l) > availableFor(l);
+  /** Sales lines short of stock: pieces still missing, for "Add stock" → a purchase order. */
+  const restock = isSale && !rep;
+  const missingOf = (l: Line) => (l.itemId ? Math.max(0, outOf(l) - Math.max(0, availableFor(l))) : 0);
+  const restockHref = (ls: Line[]) => {
+    const need = new Map<string, number>();
+    for (const l of ls) if (missingOf(l) > 0) need.set(l.itemId, (need.get(l.itemId) ?? 0) + missingOf(l));
+    return need.size ? `/docs/purchase_order/new?add=${[...need].map(([id, q]) => `${id}:${q}`).join(",")}` : null;
+  };
+  const restockAll = restock ? restockHref(lines) : null;
   const setItem = (key: number, it: ItemOpt | undefined, prevRate: string) => {
     const rate = cfg.rate === "sell" ? it?.sell_rate : cfg.rate === "buy" ? it?.buy_rate : 0;
-    patch(key, { itemId: it ? String(it.id) : "", rate: rate ? String(rate) : prevRate });
+    const awh = lists.customers.find((c) => String(c.id) === head.customerId)?.awh_pct ?? 0;
+    patch(key, {
+      itemId: it ? String(it.id) : "",
+      rate: rate ? String(rate) : prevRate,
+      batchId: "",
+      tax: it?.sales_tax_pct ? String(it.sales_tax_pct) : "",
+      awh: awh ? String(awh) : "",
+    });
   };
 
-  const pickCustomer = (c: CustomerOpt | undefined, id: string) =>
-    setHead((h) => ({
+  const pickCustomer = (c: CustomerOpt | undefined, id: string) => {
+    // AWH % follows the shop.
+    if (isSale) setLines((ls) => ls.map((l) => (l.itemId ? { ...l, awh: c?.awh_pct ? String(c.awh_pct) : "" } : l)));
+    return setHead((h) => ({
       ...h,
       customerId: id,
       salespersonId: c?.salesperson_id ? String(c.salesperson_id) : h.salespersonId,
       // Cash-only shop: start with "Paid in full now". Any other shop: nothing paid yet (the delivery man records payment).
       payMode: "credit",
     }));
+  };
 
   // ───── quick-add popup ─────
   const [quick, setQuick] = useState<{
@@ -286,14 +374,32 @@ export function DocForm({
           salespersonId: head.salespersonId || null,
           warehouseId: head.warehouseId,
           soId: ph.soId ?? null,
-          lines: used.map((l) => ({ soLineId: l.sourceId, itemId: l.itemId, qty: qtyOf(l), rate: l.rate || 0 })),
+          // A short line left on the default batch is saved without one, so billing later takes whatever batch has stock then.
+          lines: used.map((l) => ({
+            soLineId: l.sourceId,
+            itemId: l.itemId,
+            batchId: l.batchId || (outOf(l) <= availableFor(l) ? lineBatch(l) : "") || null,
+            qty: qtyOf(l),
+            tp: l.rate || 0,
+            discPct: Number(l.disc) || 0,
+            taxPct: Number(l.tax) || 0,
+            awhPct: Number(l.awh) || 0,
+            bonusQty: Number(l.bonus) || 0,
+          })),
         };
       case "purchase_order":
         return {
           ...base,
           supplierId: head.supplierId,
           warehouseId: head.warehouseId,
-          lines: used.map((l) => ({ itemId: l.itemId, qty: paidOf(l), freeQty: freeOf(l), rate: l.rate || 0 })),
+          ...(receive ? { supplierRef: head.supplierRef || null } : {}),
+          lines: used.map((l) => ({
+            itemId: l.itemId,
+            qty: paidOf(l),
+            freeQty: freeOf(l),
+            rate: l.rate || 0,
+            ...(receive ? { rejectedQty: Number(l.rejected) || 0, batchNo: l.batchNo || null, expiryDate: l.expiry || null } : {}),
+          })),
         };
       case "grn":
         return {
@@ -368,12 +474,17 @@ export function DocForm({
   }
 
   const [files, setFiles] = useState<File[]>([]);
+  /** Purchase order: "Receive goods" also makes the goods receipt, so the GRN fields (rejected, batch, expiry) show. */
+  const [receive, setReceive] = useState(false);
+  const recv = kind === "grn" || (kind === "purchase_order" && receive);
+  /** Salesperson orders: where the order is taken (phone GPS, or typed). */
+  const [loc, setLoc] = useState<OrderLoc | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tried, setTried] = useState(false);
   const [pending, start] = useTransition();
   /** GRN: batch-tracked items must have a batch no. and expiry before saving. */
   const batchMissing = (l: Line) => {
-    if (kind !== "grn" || !itemById.get(l.itemId)?.has_batch || stockOf(l) <= 0) return { no: false, exp: false };
+    if (!recv || !itemById.get(l.itemId)?.has_batch || stockOf(l) <= 0) return { no: false, exp: false };
     return { no: !l.batchNo.trim(), exp: !l.expiry };
   };
   /** Shows the error inline (above the action bar) and as a toast. */
@@ -393,26 +504,40 @@ export function DocForm({
       const bad = lines.find((l) => l.itemId && freeTooMany(l));
       if (bad) return fail(`${itemById.get(bad.itemId)?.name ?? "An item"}: free (${qtyText(bad, freeOf(bad))}) can't be more than the total qty (${qtyText(bad, qtyOf(bad))}) when they are included.`);
       if (rep) {
-        const r = await createRepOrderAction(payload());
+        if (!locReady(loc)) return fail(loc?.type === "manual" ? "Type the location." : "Add the location: tap “Current location” or “Other”.");
+        let location = loc!;
+        // The reading must be fresh when the order is sent: read it again if it is getting old.
+        if (locStale(location)) {
+          try {
+            location = { type: "gps", ...(await readGps()) };
+            setLoc(location);
+          } catch {
+            setLoc(null);
+            return fail("The location is too old. Tap “Current location” again.");
+          }
+        }
+        const r = await createRepOrderAction({ ...(payload() as Record<string, unknown>), location });
         if (!r.ok) return fail(r.error);
         toast.success("Order placed");
         return router.push(`/rep/orders/${r.id}?placed=1`);
       }
-      const res = await createDocAction(kind, payload(), submit);
+      // Purchase order + "Receive goods": the result is the goods receipt.
+      const made: DocKind = kind === "purchase_order" && receive ? "grn" : kind;
+      const res = made === "grn" && kind === "purchase_order" ? await receivePurchaseOrderAction(payload()) : await createDocAction(kind, payload(), submit);
       if (!res.ok && !res.id) return fail(res.error);
       // The document exists now (submitted, or saved as draft): attach the proof files to it.
-      const failed = res.id && files.length ? await uploadFiles(kind, res.id, files) : [];
+      const failed = res.id && files.length ? await uploadFiles(made, res.id, files) : [];
       const msgs = [...(!res.ok ? [res.error] : res.warning ? [res.warning] : []), ...(failed.length ? [`Saved, but some files did not upload: ${failed.join("; ")}`] : [])];
       // With ?err= the document page shows it as a warning toast (Flash); otherwise confirm here.
-      if (!msgs.length) toast.success(submit ? `${meta.title} saved & confirmed` : `${meta.title} saved as draft`);
-      router.push(msgs.length ? `${docHref(kind, res.id!)}?err=${encodeURIComponent(msgs.join(" "))}` : docHref(kind, res.id!));
+      if (!msgs.length) toast.success(made !== kind ? "Order confirmed & goods received" : submit ? `${meta.title} saved & confirmed` : `${meta.title} saved as draft`);
+      router.push(msgs.length ? `${docHref(made, res.id!)}?err=${encodeURIComponent(msgs.join(" "))}` : docHref(made, res.id!));
     });
 
   // ───── render helpers ─────
   const fromSource = !!prefill;
   const showRate = cfg.lines === "items" || cfg.lines === "grn" || cfg.lines === "bill";
   // PO: batch no. / expiry are only known when the goods arrive, so just say where they go.
-  const poBatchCol = kind === "purchase_order" && lines.some((l) => itemById.get(l.itemId)?.has_batch);
+  const poBatchCol = kind === "purchase_order" && !receive && lines.some((l) => itemById.get(l.itemId)?.has_batch);
 
   const whSelect = (k: string, label: string) => {
     const opts = lists.warehouses;
@@ -432,7 +557,7 @@ export function DocForm({
           }
         >
           <option value="">{opts.length ? "Select warehouse…" : "No warehouses yet"}</option>
-          <option value={ADD}>+ Add new warehouse…</option>
+          {!rep && <option value={ADD}>+ Add new warehouse…</option>}
           {opts.map((w) => (
             <option key={w.id} value={w.id}>
               {w.name}
@@ -447,6 +572,8 @@ export function DocForm({
   const showCredit = customer && (kind === "sales_order" || kind === "sales_invoice" || kind === "receipt");
   const exposureAfter = customer ? customer.balance + (kind === "sales_order" ? total : kind === "sales_invoice" ? onCredit : 0) : 0;
   const noStock = lines.some(lacksStock);
+  /** Sales order with short lines: allowed, but it won't be invoiced until stock arrives. */
+  const shortOrder = kind === "sales_order" && lines.some((l) => !!l.itemId && outOf(l) > availableFor(l));
   const cashOnlyOrder = kind === "sales_order" && customer?.credit_limit === 0;
   const overLimit = customer && customer.credit_limit !== null && exposureAfter > customer.credit_limit && !cashOnlyOrder;
 
@@ -454,12 +581,15 @@ export function DocForm({
   const totalPcs = usedLines.reduce((s, l) => s + paidOf(l), 0);
   const totalFree = usedLines.reduce((s, l) => s + freeOf(l), 0);
   const listHref = rep ? "/rep/orders" : docHref(kind);
+  // Purchase order / GRN: "Other" for a one-off seller. It saves to the supplier named "Other" (made on first use).
+  const otherPick = kind === "purchase_order" || kind === "grn";
+  const otherValue = String(lists.suppliers.find((s) => isOtherSupplier(s.name))?.id ?? "other");
 
   return (
     <div className="space-y-4 pb-24">
       {/* ───── Details ───── */}
       <section className={SECTION}>
-        <SectionHead title="Details" hint={fromSource ? `Filled from ${String(ph.sourceNo)}` : "Fields marked * are required"} />
+        <SectionHead title="Details" hint={fromSource ? `Filled from ${String(ph.sourceNo)}` : undefined} />
         <div className="grid gap-x-4 gap-y-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
           {meta.party === "customer" && (
             <Fld label="Customer (shop) *">
@@ -476,7 +606,7 @@ export function DocForm({
                 }
               >
                 <option value="">Select…</option>
-                {!rep && <option value={ADD}>{QUICK.customers.option}</option>}
+                <option value={ADD}>{rep ? "+ Add new shop…" : QUICK.customers.option}</option>
                 {lists.customers.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name}
@@ -495,11 +625,12 @@ export function DocForm({
               >
                 <option value="">Select…</option>
                 <option value={ADD}>{QUICK.suppliers.option}</option>
-                {lists.suppliers.map((s) => (
+                {(otherPick ? lists.suppliers.filter((s) => !isOtherSupplier(s.name)) : lists.suppliers).map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.name}
                   </option>
                 ))}
+                {otherPick && <option value={otherValue}>Other</option>}
               </select>
             </Fld>
           )}
@@ -527,17 +658,22 @@ export function DocForm({
             </>
           ) : (
             cfg.lines &&
-            !rep &&
             kind !== "purchase_bill" &&
             whSelect(
               "warehouseId",
               kind === "sales_return" ? "Return into" : kind === "grn" || kind === "purchase_order" ? "Receive into" : kind === "sales_invoice" ? "Deliver from" : kind === "stock_adjustment" ? "Stock at" : "",
             )
           )}
-          {!rep && (
-            <Fld label="Date">
-              <input type="date" className="input" value={head.date} onChange={(e) => set("date", e.target.value)} />
-            </Fld>
+          <Fld label="Date">
+            <input type="date" className="input" value={head.date} onChange={(e) => set("date", e.target.value)} />
+          </Fld>
+          {kind === "purchase_order" && (
+            <div className="flex items-end">
+              <label className={`flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md border px-3 text-sm font-medium ${receive ? "border-primary/40 bg-primary/5 text-primary" : "bg-muted/30"}`}>
+                <Checkbox className="bg-card" checked={receive} onCheckedChange={(c) => setReceive(c === true)} />
+                Receive goods
+              </label>
+            </div>
           )}
           {(kind === "receipt" || kind === "supplier_payment") && (
             <>
@@ -556,7 +692,7 @@ export function DocForm({
               </Fld>
             </>
           )}
-          {kind === "grn" && (
+          {recv && (
             <Fld label="Supplier delivery challan no.">
               <input className="input" value={head.supplierRef ?? ""} onChange={(e) => set("supplierRef", e.target.value)} />
             </Fld>
@@ -634,7 +770,6 @@ export function DocForm({
         <section className={SECTION}>
           <SectionHead
             title={`Items${usedLines.length ? ` (${usedLines.length})` : ""}`}
-            hint="Enter cartons + loose pieces. Qty and amount are worked out for you."
             action={
               !cfg.fixed && (
                 <button type="button" className="btn shrink-0" onClick={() => setLines((ls) => [...ls, blankLine()])}>
@@ -643,79 +778,6 @@ export function DocForm({
               )
             }
           />
-          {rep ? (
-            <ul className="divide-y">
-              {lines.map((l, idx) => {
-                const it = itemById.get(l.itemId);
-                const q = qtyOf(l);
-                return (
-                  <li key={l.key} className="space-y-3 px-4 py-3">
-                    <div className="flex items-start gap-2">
-                      <span className="mt-2.5 w-4 shrink-0 text-xs tabular-nums text-muted-foreground">{idx + 1}</span>
-                      <select
-                        className="input py-2.5 text-base sm:text-sm"
-                        aria-label="Item"
-                        value={l.itemId}
-                        onChange={(e) => setItem(l.key, itemById.get(e.target.value), l.rate)}
-                      >
-                        <option value="">Select item…</option>
-                        {lists.items.map((i) => (
-                          <option key={i.id} value={i.id}>
-                            {i.name} ({i.code})
-                          </option>
-                        ))}
-                      </select>
-                      {lines.length > 1 && (
-                        <button
-                          type="button"
-                          className="rounded-md p-2.5 text-muted-foreground transition-colors hover:bg-red-50 hover:text-red-600"
-                          aria-label="Remove item"
-                          onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))}
-                        >
-                          <XIcon className="size-4" />
-                        </button>
-                      )}
-                    </div>
-                    {it && (
-                      <div className="grid grid-cols-2 items-end gap-3 pl-6">
-                        {it.pcs_per_carton > 1 ? (
-                          <label>
-                            <span className="label">Cartons</span>
-                            <input
-                              className="input py-2.5 text-right text-base tabular-nums sm:text-sm"
-                              inputMode="numeric"
-                              placeholder="0"
-                              value={l.ctn}
-                              onChange={(e) => patch(l.key, { ctn: e.target.value.replace(/\D/g, "") })}
-                            />
-                          </label>
-                        ) : (
-                          <span />
-                        )}
-                        <label>
-                          <span className="label">{it.pcs_per_carton > 1 ? "Loose pieces" : "Pieces"}</span>
-                          <input
-                            className="input py-2.5 text-right text-base tabular-nums sm:text-sm"
-                            inputMode="numeric"
-                            placeholder="0"
-                            value={l.pcs}
-                            onChange={(e) => patch(l.key, { pcs: e.target.value.replace(/\D/g, "") })}
-                          />
-                        </label>
-                        <div className="col-span-2 flex items-center justify-between rounded-lg bg-muted/60 px-3 py-2 text-sm">
-                          <span className="text-muted-foreground">
-                            {q ? <b className="text-foreground">{fmtQty(q, it.pcs_per_carton)}</b> : "No quantity yet"}
-                            {Number(l.rate) > 0 && <span className="ml-1 text-xs">× {fmtMoney(Number(l.rate))}/pc</span>}
-                          </span>
-                          <b className="tabular-nums text-foreground">{amountOf(l) ? fmtMoney(amountOf(l)) : "—"}</b>
-                        </div>
-                      </div>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          ) : (
           <div className="overflow-x-auto">
             <table className="tbl">
               <thead>
@@ -730,12 +792,27 @@ export function DocForm({
                       Free 🎁 <span className="font-normal text-muted-foreground">ctn + pcs</span>
                     </th>
                   )}
-                  {kind === "grn" && <th className="w-24 whitespace-nowrap">Rejected pcs</th>}
-                  {(showRate || kind === "stock_adjustment") && <th className="w-28 whitespace-nowrap">{rateLabel(kind)}</th>}
-                  {(kind === "grn" || kind === "stock_adjustment" || poBatchCol) && <th>Batch / Expiry</th>}
+                  {recv && <th className="w-24 whitespace-nowrap">Rejected pcs</th>}
+                  {isSale && (
+                    <>
+                      <th className="min-w-44">Batch No.</th>
+                      <th className="whitespace-nowrap">Expiry Date</th>
+                    </>
+                  )}
+                  {isSale && <th className="w-20 min-w-20">Bonus</th>}
+                  {(showRate || kind === "stock_adjustment") && <th className="w-28 whitespace-nowrap">{isSale ? "T.P / pc" : rateLabel(kind)}</th>}
+                  {isSale && (
+                    <>
+                      <th className="w-20 whitespace-nowrap">Disc %</th>
+                      <th className="num whitespace-nowrap">Net Rate</th>
+                      <th className="w-20 whitespace-nowrap">Sale Tax %</th>
+                      <th className="w-20 whitespace-nowrap">AWH Tax %</th>
+                    </>
+                  )}
+                  {(recv || kind === "stock_adjustment" || poBatchCol) && <th>Batch / Expiry</th>}
                   {kind === "sales_return" && <th>Condition</th>}
-                  <th className="num">Qty</th>
-                  {showRate && <th className="num">Amount</th>}
+                  <th className="num whitespace-nowrap">{isSale ? "Total Stock" : "Qty"}</th>
+                  {showRate && <th className="num whitespace-nowrap">{isSale ? "Net Amount" : "Amount"}</th>}
                   {!cfg.fixed && <th className="w-8"></th>}
                 </tr>
               </thead>
@@ -743,13 +820,15 @@ export function DocForm({
                 {lines.map((l, idx) => {
                   const it = itemById.get(l.itemId);
                   const q = qtyOf(l);
-                  const avail = l.itemId ? available(l.itemId) : null;
+                  const avail = l.itemId ? availableFor(l) : null;
                   const short =
                     avail !== null &&
                     (kind === "sales_order" || kind === "sales_invoice" || kind === "stock_transfer" || (kind === "stock_adjustment" && l.dir === "remove")) &&
-                    q > avail;
+                    outOf(l) > avail;
+                  const p = isSale ? priceOf(l) : null;
+                  const pickedBatch = it?.has_batch && picksBatch ? options.allBatches.find((b) => String(b.id) === lineBatch(l)) : undefined;
                   const lockedItem = cfg.fixed || l.sourceId !== null;
-                  const showStock = !rep && avail !== null && kind !== "purchase_order" && kind !== "grn";
+                  const showStock = avail !== null && kind !== "purchase_order" && kind !== "grn";
                   return (
                     <tr key={l.key} className="group">
                       <td className="pt-3.5 text-xs tabular-nums text-muted-foreground">{idx + 1}</td>
@@ -767,10 +846,11 @@ export function DocForm({
                           }
                         >
                           <option value="">Select item…</option>
-                          {!lockedItem && !rep && <option value={ADD}>{QUICK.items.option}</option>}
+                          {!lockedItem && <option value={ADD}>{QUICK.items.option}</option>}
                           {lists.items.map((i) => (
                             <option key={i.id} value={i.id}>
-                              {i.name} ({i.code})
+                              {i.name}
+                              {i.generic_name ? ` (${i.generic_name})` : i.code && i.code !== i.name ? ` (${i.code})` : ""}
                             </option>
                           ))}
                         </select>
@@ -778,8 +858,16 @@ export function DocForm({
                           <div className="mt-1 flex flex-wrap gap-1.5 text-xs">
                             {it.pcs_per_carton > 1 && <Chip>{it.pcs_per_carton} pcs/ctn</Chip>}
                             {showStock && <Chip tone={avail! <= 0 || short ? "red" : "green"}>In stock: {fmtQty(avail!, it.pcs_per_carton)}</Chip>}
+                            {restock && short && restockHref([l]) && (
+                              <Link
+                                href={restockHref([l])!}
+                                className="inline-flex items-center gap-0.5 rounded-md border border-primary/30 bg-primary/5 px-1.5 py-0.5 font-medium text-primary hover:bg-primary/10"
+                              >
+                                <PlusIcon className="size-3" /> Add stock
+                              </Link>
+                            )}
                             {l.maxQty !== null && <Chip>Can return: {fmtQty(l.maxQty, it.pcs_per_carton)}</Chip>}
-                            {it.has_batch && <Chip>Batch tracked</Chip>}
+                            {it.has_batch && !picksBatch && <Chip>Batch tracked</Chip>}
                             {hasFree && <MarginChip buy={Number(l.rate) || 0} sell={it.sell_rate} paid={paidOf(l)} free={freeOf(l)} />}
                           </div>
                         )}
@@ -858,7 +946,7 @@ export function DocForm({
                           )}
                         </td>
                       )}
-                      {kind === "grn" && (
+                      {recv && (
                         <td>
                           <input
                             className="input min-w-16 text-right tabular-nums"
@@ -869,12 +957,48 @@ export function DocForm({
                           />
                         </td>
                       )}
+                      {isSale && (
+                        <>
+                          <td>
+                            {it?.has_batch && picksBatch ? (
+                              <BatchPicker
+                                batches={batchesOf(l.itemId)}
+                                empty={options.allBatches.filter(
+                                  (b) => String(b.item_id) === l.itemId && !batchesOf(l.itemId).some((x) => x.id === b.id),
+                                )}
+                                value={lineBatch(l)}
+                                ppc={it.pcs_per_carton}
+                                isExpired={isExpired}
+                                onChange={(batchId) => patch(l.key, { batchId })}
+                                onSplit={!cfg.fixed ? () => splitLine(l) : undefined}
+                              />
+                            ) : (
+                              <span className="text-xs text-muted-foreground">{it?.has_batch ? "Soonest expiry" : "—"}</span>
+                            )}
+                          </td>
+                          <td className="whitespace-nowrap pt-3.5 text-sm tabular-nums">
+                            {pickedBatch?.expiry_date ?? <span className="text-muted-foreground/50">—</span>}
+                          </td>
+                          <td>
+                            <input
+                              className="input min-w-16 border-emerald-200 bg-emerald-50/40 text-right tabular-nums"
+                              inputMode="numeric"
+                              placeholder="0"
+                              aria-label="Bonus pieces"
+                              disabled={!it}
+                              value={l.bonus}
+                              onChange={(e) => patch(l.key, { bonus: e.target.value.replace(/\D/g, "") })}
+                            />
+                            <div className="mt-1 text-right text-xs text-muted-foreground">pcs</div>
+                          </td>
+                        </>
+                      )}
                       {(showRate || kind === "stock_adjustment") && (
                         <td>
                           <input
                             className="input min-w-24 text-right tabular-nums"
                             inputMode="decimal"
-                            disabled={rep || (kind === "stock_adjustment" && l.dir === "remove")}
+                            disabled={kind === "stock_adjustment" && l.dir === "remove"}
                             placeholder={kind === "stock_adjustment" ? "auto" : "0"}
                             value={l.rate}
                             onChange={(e) => patch(l.key, { rate: e.target.value })}
@@ -884,9 +1008,49 @@ export function DocForm({
                           )}
                         </td>
                       )}
-                      {(kind === "grn" || kind === "stock_adjustment") && (
+                      {isSale && p && (
+                        <>
+                          <td>
+                            <input
+                            className="input w-16 min-w-16 text-right tabular-nums"
+                            inputMode="decimal"
+                            aria-label="Discount %"
+                            placeholder="0"
+                            disabled={!it}
+                            value={l.disc}
+                            onChange={(e) => patch(l.key, { disc: e.target.value.replace(/[^\d.]/g, "") })}
+                          />
+                          </td>
+                          <td className="num whitespace-nowrap pt-3.5 tabular-nums">{it ? fmtMoney(p.netRate) : <span className="text-muted-foreground/50">—</span>}</td>
+                          <td>
+                            <input
+                            className="input w-16 min-w-16 text-right tabular-nums"
+                            inputMode="decimal"
+                            aria-label="Sale tax %"
+                            placeholder="0"
+                            disabled={!it}
+                            value={l.tax}
+                            onChange={(e) => patch(l.key, { tax: e.target.value.replace(/[^\d.]/g, "") })}
+                          />
+                            {p.tax > 0 && <div className="mt-1 text-right text-xs text-muted-foreground">{fmtMoney(p.tax)}</div>}
+                          </td>
+                          <td>
+                            <input
+                            className="input w-16 min-w-16 text-right tabular-nums"
+                            inputMode="decimal"
+                            aria-label="AWH tax %"
+                            placeholder="0"
+                            disabled={!it}
+                            value={l.awh}
+                            onChange={(e) => patch(l.key, { awh: e.target.value.replace(/[^\d.]/g, "") })}
+                          />
+                            {p.awh > 0 && <div className="mt-1 text-right text-xs text-muted-foreground">{fmtMoney(p.awh)}</div>}
+                          </td>
+                        </>
+                      )}
+                      {(recv || kind === "stock_adjustment") && (
                         <td>
-                          {it?.has_batch && (kind === "grn" || l.dir === "add") ? (
+                          {it?.has_batch && (recv || l.dir === "add") ? (
                             <div>
                               <div className="flex gap-1">
                                 <input
@@ -907,7 +1071,7 @@ export function DocForm({
                                 />
                               </div>
                               <div className={`mt-1 text-xs ${tried && (batchMissing(l).no || batchMissing(l).exp) ? "font-medium text-red-600" : "text-muted-foreground"}`}>
-                                {tried && (batchMissing(l).no || batchMissing(l).exp) ? "Batch no. and expiry are required" : "Required · from the carton"}
+                                {tried && (batchMissing(l).no || batchMissing(l).exp) ? "Batch no. and expiry are required" : null}
                               </div>
                             </div>
                           ) : (
@@ -918,11 +1082,7 @@ export function DocForm({
                       {poBatchCol && (
                         <td className="pt-3 text-xs text-muted-foreground">
                           {it?.has_batch ? (
-                            <span title="Batch no. and expiry come printed on the cartons, so they are entered on the GRN when the goods arrive.">
-                              Enter on GRN
-                              <br />
-                              when goods arrive
-                            </span>
+                            "On GRN"
                           ) : (
                             "—"
                           )}
@@ -937,7 +1097,22 @@ export function DocForm({
                         </td>
                       )}
                       <td className={`num whitespace-nowrap pt-3.5 ${short ? "font-semibold text-red-600" : "text-foreground"}`}>
-                        {q ? (it ? fmtQty(q, it.pcs_per_carton) : q) : <span className="text-muted-foreground/50">—</span>}
+                        {isSale ? (
+                          outOf(l) ? (
+                            it ? fmtQty(outOf(l), it.pcs_per_carton) : outOf(l)
+                          ) : (
+                            <span className="text-muted-foreground/50">—</span>
+                          )
+                        ) : q ? (
+                          it ? fmtQty(q, it.pcs_per_carton) : q
+                        ) : (
+                          <span className="text-muted-foreground/50">—</span>
+                        )}
+                        {isSale && Number(l.bonus) > 0 && q > 0 && (
+                          <div className="text-xs font-normal text-muted-foreground">
+                            {qtyText(l, q)} + {Number(l.bonus)} bonus
+                          </div>
+                        )}
                         {freeOf(l) > 0 &&
                           (freeTooMany(l) ? (
                             <div className="text-xs font-semibold text-red-600">free is more than qty</div>
@@ -954,7 +1129,7 @@ export function DocForm({
                               <div className="border-t font-semibold text-foreground">= {qtyText(l, stockOf(l))} in stock</div>
                             </div>
                           ))}
-                        {short && <div className="text-xs font-normal">not enough stock</div>}
+                        {short && <div className="text-xs font-normal">{kind === "sales_order" ? "invoice waits for stock" : "not enough stock"}</div>}
                       </td>
                       {showRate && (
                         <td className="num whitespace-nowrap pt-3.5 font-medium">
@@ -981,7 +1156,6 @@ export function DocForm({
               </tbody>
             </table>
           </div>
-          )}
           {!cfg.fixed && (
             <button
               type="button"
@@ -1000,16 +1174,18 @@ export function DocForm({
           Payment status will be <b>Pending</b>. Once the delivery man delivers it he records what the shop pays (nothing, part, or all).
         </p>
       )}
+      {/* ───── Location (salesperson) ───── */}
+      {rep && (
+        <section className={SECTION}>
+          <SectionHead title="Location" />
+          <OrderLocation value={loc} onChange={setLoc} missing={tried && !locReady(loc)} />
+        </section>
+      )}
       {/* ───── Proof / attachments ───── */}
       {!rep && (
       <section className={SECTION}>
         <SectionHead
           title={`${kind === "receipt" || kind === "supplier_payment" ? "Payment proof" : "Attachments"}${files.length ? ` (${files.length})` : ""}`}
-          hint={
-            kind === "receipt" || kind === "supplier_payment"
-              ? "Optional: cheque photo, bank slip, transfer screenshot. Click a file to preview."
-              : "Optional: challan photo, supplier invoice, signed copy. Click a file to preview."
-          }
         />
         <div className="p-4">
           <PendingAttachments files={files} onChange={setFiles} />
@@ -1045,6 +1221,14 @@ export function DocForm({
               </span>
             )}
             {noStock && <span className="font-medium text-red-700">Not enough stock: reduce the quantity marked in red to continue.</span>}
+            {restockAll && (
+              <Link href={restockAll} className="btn h-8 px-2.5 text-sm">
+                <PlusIcon className="size-4" /> Order missing stock
+              </Link>
+            )}
+            {shortOrder && (
+              <span className="font-medium text-amber-700">Low stock: the order will be saved, and invoiced once stock is added.</span>
+            )}
             {kind === "sales_invoice" && paidNow > 0 && (
               <span>
                 Paid now <b className="text-emerald-700 tabular-nums">{fmtMoney(paidNow)}</b> · On credit{" "}
@@ -1061,7 +1245,7 @@ export function DocForm({
             <Link href={listHref} className="btn">
               Cancel
             </Link>
-            {!rep && (
+            {!rep && !receive && (
               <button type="button" className="btn" disabled={pending} onClick={() => save(false)}>
                 Save as draft
               </button>
@@ -1074,7 +1258,11 @@ export function DocForm({
         </div>
       </div>
 
-      <Modal open={!!quick} title={quick ? (quick.title ?? QUICK[quick.kind].title) : ""} subtitle={quick ? QUICK[quick.kind].subtitle : undefined} onClose={closeQuick}>
+      <Modal
+        open={!!quick}
+        title={quick ? (quick.title ?? (rep && quick.kind === "customers" ? "New shop" : QUICK[quick.kind].title)) : ""}
+                onClose={closeQuick}
+      >
         {quick && (
           <MasterForm
             key={quick.kind}
@@ -1086,6 +1274,7 @@ export function DocForm({
             customerTypes={options.customerTypes}
             onSaved={onQuickSaved}
             onCancel={closeQuick}
+            rep={rep}
           />
         )}
       </Modal>
@@ -1121,6 +1310,8 @@ function Fld({ label, children }: { label: string; children: ReactNode }) {
 /** Card frame shared by the form's sections. */
 const SECTION = "rounded-xl border bg-card text-card-foreground shadow-xs";
 
+const isOtherSupplier = (name: string) => name.trim().toLowerCase() === "other";
+
 function SectionHead({ title, hint, action }: { title: string; hint?: string; action?: ReactNode }) {
   return (
     <div className="flex items-center justify-between gap-3 border-b px-4 py-3">
@@ -1139,6 +1330,63 @@ const CHIP = {
   amber: "bg-amber-50 text-amber-700",
   red: "bg-red-50 text-red-700",
 } as const;
+
+type BatchOpt = FormOptions["batches"][number];
+
+/** Sales line: which batch to sell from. Starts on the soonest-expiring batch in stock; each batch listed once. */
+function BatchPicker({
+  batches,
+  empty,
+  value,
+  ppc,
+  isExpired,
+  onChange,
+  onSplit,
+}: {
+  batches: BatchOpt[];
+  /** Batches of this item with no stock in this warehouse: shown, not pickable. */
+  empty: FormOptions["allBatches"];
+  value: string;
+  ppc: number;
+  isExpired: (b: BatchOpt) => boolean;
+  onChange: (batchId: string) => void;
+  onSplit?: () => void;
+}) {
+  const missing = value && !batches.some((b) => String(b.id) === value) && !empty.some((b) => String(b.id) === value);
+  return (
+    <div className="flex flex-col items-start gap-1 text-xs">
+      <select
+        className="input min-w-44"
+        aria-label="Batch"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      >
+        {!value && <option value="">No batch in stock here</option>}
+        {missing && <option value={value}>Picked batch: not in stock in this warehouse</option>}
+        {batches.map((b) => (
+          <option key={b.id} value={b.id} disabled={isExpired(b)}>
+            {b.batch_no} · {fmtQty(b.qty, ppc)}
+            {isExpired(b) ? " · EXPIRED" : ""}
+          </option>
+        ))}
+        {empty.map((b) => (
+          <option key={`e${b.id}`} value={b.id} disabled>
+            {b.batch_no} · no stock here
+          </option>
+        ))}
+      </select>
+      {onSplit && batches.length > 1 && (
+        <button
+          type="button"
+          className="font-medium text-primary hover:underline"
+          onClick={onSplit}
+        >
+          + Split into another batch
+        </button>
+      )}
+    </div>
+  );
+}
 
 function Chip({ children, tone = "gray" }: { children: ReactNode; tone?: keyof typeof CHIP }) {
   return <span className={`rounded-md px-1.5 py-0.5 font-medium ${CHIP[tone]}`}>{children}</span>;

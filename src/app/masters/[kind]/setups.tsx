@@ -29,8 +29,8 @@ const items: SetupConfig = {
   title: "Items",
   subtitle: "Products you buy and sell: prices, margin and stock at a glance.",
   singular: "item",
-  searchPlaceholder: "Item name or code…",
-  search: (r) => [r.name, r.code],
+  searchPlaceholder: "Item or generic name…",
+  search: (r) => [r.name, r.generic_name, r.code],
   shows: {
     active: { label: "Active", match: (r) => Boolean(r.active) },
     low: { label: "Low stock", match: isLow },
@@ -42,7 +42,7 @@ const items: SetupConfig = {
   },
   sorts: {
     name: { label: "Name (A–Z)", cmp: byName },
-    code: { label: "Code", cmp: (a, b) => s(a.code).localeCompare(s(b.code)) },
+    generic: { label: "Generic name", cmp: (a, b) => s(a.generic_name).localeCompare(s(b.generic_name)) || byName(a, b) },
     selling: { label: "Best selling (30 days)", cmp: desc("sold_30d") },
     value: { label: "Stock value (highest)", cmp: desc("stock_value") },
     stockLow: { label: "Stock (lowest first)", cmp: (a, b) => n(a.stock) - n(b.stock) || byName(a, b) },
@@ -56,10 +56,10 @@ const items: SetupConfig = {
     const lm = rows.filter(lowMargin).length;
     return [
       { label: "Items", value: active.length.toLocaleString("en-PK"), hint: `${rows.length - active.length} inactive`, show: "" },
-      { label: "Stock value", value: fmtMoney(sum(rows, "stock_value")), hint: "At buying cost" },
-      { label: "Low stock", value: low, hint: low ? "At or below reorder level" : "All above reorder level", tone: low ? "amber" : "green", show: "low" },
-      { label: "Out of stock", value: out, hint: out ? "Can't be sold now" : "Everything in stock", tone: out ? "red" : "green", show: "out" },
-      { label: "Low margin", value: lm, hint: "Earning under 3%", tone: lm ? "amber" : undefined, show: "lowmargin" },
+      { label: "Stock value", value: fmtMoney(sum(rows, "stock_value")) },
+      { label: "Low stock", value: low, tone: low ? "amber" : "green", show: "low" },
+      { label: "Out of stock", value: out, tone: out ? "red" : "green", show: "out" },
+      { label: "Low margin", value: lm, tone: lm ? "amber" : undefined, show: "lowmargin" },
     ];
   },
   columns: [
@@ -73,7 +73,7 @@ const items: SetupConfig = {
             {!r.active && <Badge label="Inactive" tone="gray" />}
           </div>
           <div className="text-xs text-muted-foreground">
-            {s(r.code)}
+            {s(r.generic_name) || "No generic name"}
             {n(r.pcs_per_carton) > 1 ? ` · ${n(r.pcs_per_carton)} pcs/ctn` : " · sold by piece"}
           </div>
         </div>
@@ -157,10 +157,10 @@ const suppliers: SetupConfig = {
     const owe = rows.filter((r) => n(r.balance) > 0);
     const open = sum(rows, "open_orders");
     return [
-      { label: "Suppliers", value: rows.length.toLocaleString("en-PK"), hint: "All suppliers", show: "" },
+      { label: "Suppliers", value: rows.length.toLocaleString("en-PK"), show: "" },
       { label: "We owe", value: fmtMoney(sum(owe, "balance")), hint: plural(owe.length, "supplier"), tone: owe.length ? "amber" : "green", show: "owe" },
-      { label: "Open orders", value: open, hint: open ? "Goods still to arrive" : "Nothing pending", show: "open" },
-      { label: "Bought this month", value: fmtMoney(sum(rows, "bought_month")), hint: "From purchase bills", show: "month" },
+      { label: "Open orders", value: open, show: "open" },
+      { label: "Bought this month", value: fmtMoney(sum(rows, "bought_month")), show: "month" },
     ];
   },
   columns: [
@@ -237,9 +237,9 @@ const warehouses: SetupConfig = {
     const active = rows.filter((r) => r.active);
     return [
       { label: "Warehouses", value: rows.length, hint: `${active.length} active`, show: "" },
-      { label: "Total stock value", value: fmtMoney(sum(rows, "stock_value")), hint: "At buying cost" },
-      { label: "Pieces in stock", value: sum(rows, "stock_pcs").toLocaleString("en-PK"), hint: "All warehouses" },
-      { label: "Empty", value: rows.filter((r) => n(r.stock_pcs) <= 0).length, hint: "No stock right now", show: "empty" },
+      { label: "Total stock value", value: fmtMoney(sum(rows, "stock_value")) },
+      { label: "Pieces in stock", value: sum(rows, "stock_pcs").toLocaleString("en-PK") },
+      { label: "Empty", value: rows.filter((r) => n(r.stock_pcs) <= 0).length, show: "empty" },
     ];
   },
   columns: [
@@ -266,7 +266,9 @@ const ROLE: Record<string, { label: string; tone: "blue" | "green" | "amber" }> 
   salesperson: { label: "Salesperson", tone: "green" },
   delivery: { label: "Delivery rider", tone: "amber" },
 };
-const isRep = (r: Row) => r.role === "salesperson";
+/** Every role of an employee (older rows may only have `role`). */
+const rolesOf = (r: Row): string[] => (Array.isArray(r.roles) && r.roles.length ? r.roles.map(String) : [s(r.role)]);
+const isRep = (r: Row) => rolesOf(r).includes("salesperson");
 
 const salespersons: SetupConfig = {
   kind: "salespersons",
@@ -281,7 +283,7 @@ const salespersons: SetupConfig = {
       label: "Role",
       all: "All roles",
       options: Object.entries(ROLE).map(([value, x]) => ({ value, label: x.label })),
-      match: (r, v) => s(r.role) === v,
+      match: (r, v) => rolesOf(r).includes(v),
     },
   ],
   shows: {
@@ -301,13 +303,12 @@ const salespersons: SetupConfig = {
     const active = rows.filter((r) => r.active);
     const reps = active.filter(isRep);
     return [
-      { label: "Employees", value: active.length, hint: `${reps.length} salespeople · ${active.filter((r) => r.role === "delivery").length} riders`, show: "" },
-      { label: "Sales this month", value: fmtMoney(sum(rows, "sales_month")), hint: "Confirmed invoices", tone: "green" },
-      { label: "Their shops owe", value: fmtMoney(sum(rows, "owed")), hint: "To collect", tone: sum(rows, "owed") > 0 ? "amber" : undefined },
+      { label: "Employees", value: active.length, hint: `${reps.length} salespeople · ${active.filter((r) => rolesOf(r).includes("delivery")).length} riders`, show: "" },
+      { label: "Sales this month", value: fmtMoney(sum(rows, "sales_month")), tone: "green" },
+      { label: "Their shops owe", value: fmtMoney(sum(rows, "owed")), tone: sum(rows, "owed") > 0 ? "amber" : undefined },
       {
         label: "Without a login",
         value: rows.filter((r) => !r.login_email).length,
-        hint: "Give one on the Team page",
         tone: rows.some((r) => r.active && !r.login_email) ? "amber" : undefined,
         show: "nologin",
       },
@@ -326,7 +327,16 @@ const salespersons: SetupConfig = {
         </div>
       ),
     },
-    { h: "Role", cell: (r) => <Badge label={ROLE[s(r.role)]?.label ?? s(r.role)} tone={ROLE[s(r.role)]?.tone ?? "gray"} /> },
+    {
+      h: "Role",
+      cell: (r) => (
+        <div className="flex flex-wrap gap-1">
+          {rolesOf(r).map((x) => (
+            <Badge key={x} label={ROLE[x]?.label ?? x} tone={ROLE[x]?.tone ?? "gray"} />
+          ))}
+        </div>
+      ),
+    },
     {
       h: "Areas",
       cell: (r) =>
@@ -381,31 +391,31 @@ const salespersons: SetupConfig = {
   muted: (r) => !r.active,
 };
 
-// ───── Areas (City → Sub-area) ─────
+// ───── Areas (Main area → Sub-area) ─────
 const territories = (all: Opt[], cities: Opt[]): SetupConfig => ({
   kind: "territories",
   title: "Areas",
-  subtitle: "Cities and their sub-areas. Add a city first, then its sub-areas. Salespeople are assigned areas in Employees.",
+  subtitle: "Main areas and their sub-areas. Add a main area first, then its sub-areas. Salespeople are assigned areas in Employees.",
   singular: "area",
-  searchPlaceholder: "City or sub-area…",
+  searchPlaceholder: "Main area or sub-area…",
   search: (r) => [r.name, r.parent, r.sub_names],
   selects: [
     {
       param: "city",
-      label: "City",
-      all: "All cities",
+      label: "Main area",
+      all: "All main areas",
       options: cities.map((t) => ({ value: String(t.id), label: t.name })),
       match: (r, v) => s(r.id) === v || s(r.parent_id) === v,
     },
   ],
   shows: {
-    cities: { label: "Cities", match: (r) => !r.parent_id },
+    cities: { label: "Main areas", match: (r) => !r.parent_id },
     subs: { label: "Sub-areas", match: (r) => Boolean(r.parent_id) },
     norep: { label: "No salesperson", match: (r) => !r.reps },
     owed: { label: "Money owed", match: (r) => n(r.owed) > 0 },
   },
   sorts: {
-    city: { label: "City, then sub-area", cmp: () => 0 },
+    city: { label: "Main area, then sub-area", cmp: () => 0 },
     name: { label: "Name (A–Z)", cmp: byName },
     shops: { label: "Most shops", cmp: desc("customer_count") },
     owed: { label: "Owed (highest)", cmp: desc("owed") },
@@ -414,10 +424,10 @@ const territories = (all: Opt[], cities: Opt[]): SetupConfig => ({
     const cityRows = rows.filter((r) => !r.parent_id);
     const shops = sum(cityRows, "customer_count") || sum(rows.filter((r) => r.parent_id), "customer_count");
     return [
-      { label: "Cities", value: cityRows.length, hint: `${rows.length - cityRows.length} sub-areas`, show: "cities" },
-      { label: "Shops", value: shops, hint: "In these areas" },
+      { label: "Main areas", value: cityRows.length, hint: `${rows.length - cityRows.length} sub-areas`, show: "cities" },
+      { label: "Shops", value: shops },
       { label: "Owed in these areas", value: fmtMoney(sum(cityRows, "owed")), tone: sum(cityRows, "owed") > 0 ? "amber" : undefined, show: "owed" },
-      { label: "Without a salesperson", value: rows.filter((r) => !r.reps).length, hint: "Nobody covers them", tone: rows.some((r) => !r.reps) ? "amber" : undefined, show: "norep" },
+      { label: "Without a salesperson", value: rows.filter((r) => !r.reps).length, tone: rows.some((r) => !r.reps) ? "amber" : undefined, show: "norep" },
     ];
   },
   columns: [
@@ -437,7 +447,7 @@ const territories = (all: Opt[], cities: Opt[]): SetupConfig => ({
         ) : (
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="font-semibold text-foreground">{s(r.name)}</span>
-            <Badge label="City" tone="blue" />
+            <Badge label="Main area" tone="blue" />
             <span className="text-xs text-muted-foreground">{n(r.sub_count) ? plural(n(r.sub_count), "sub-area") : "no sub-areas"}</span>
           </div>
         ),

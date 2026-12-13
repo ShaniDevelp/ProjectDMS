@@ -7,7 +7,7 @@ import { DOC_META, docHref, isDocKind } from "@/lib/docs-meta";
 import { requireAdmin } from "@/server/auth/dal";
 import { collectorSalespersonId } from "@/server/collector";
 import { deliveryMen } from "@/server/delivery";
-import { formOptions, prefill } from "@/server/queries";
+import { formOptions, lastSupplierOf, prefill } from "@/server/queries";
 
 export default async function NewDocPage({ params, searchParams }: PageProps<"/docs/[kind]/new">) {
   const { kind } = await params;
@@ -44,7 +44,7 @@ export default async function NewDocPage({ params, searchParams }: PageProps<"/d
     const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
     return (
       <>
-        <PageHeader title="Adjust stock" subtitle="Add stock that came in, or remove goods that are damaged, expired or lost." />
+        <PageHeader title="Adjust stock" />
         <StockAdjustForm
           options={options}
           initial={{ reason: str(sp.reason), warehouseId: str(sp.wh), itemId: str(sp.item), batchId: str(sp.batch) }}
@@ -53,15 +53,32 @@ export default async function NewDocPage({ params, searchParams }: PageProps<"/d
     );
   }
 
+  // "?add=12:50,13:20": start with these items and qty (pcs), e.g. stock a sales order is short of.
+  const addLines =
+    typeof sp.add === "string"
+      ? sp.add
+          .split(",")
+          .map((p) => p.split(":"))
+          .map(([id, q]) => ({ itemId: String(Number(id) || ""), qty: Math.max(0, Math.floor(Number(q) || 0)) }))
+          .filter((l) => l.itemId && l.qty > 0)
+      : [];
+  const supplierId =
+    typeof sp.supplier === "string"
+      ? sp.supplier
+      : kind === "purchase_order" && addLines.length
+        ? await lastSupplierOf(addLines.map((l) => Number(l.itemId)))
+        : undefined;
+
   return (
     <>
       <PageHeader
         title={`New ${meta.title}`}
-        subtitle={pre ? `From ${String(pre.header.sourceNo)}` : meta.blurb}
+        subtitle={pre ? `From ${String(pre.header.sourceNo)}` : undefined}
       />
       <DocForm kind={kind} options={options} prefill={pre} defaults={{
           customerId: typeof sp.customer === "string" ? sp.customer : undefined,
-          supplierId: typeof sp.supplier === "string" ? sp.supplier : undefined,
+          supplierId,
+          lines: addLines,
         }} />
     </>
   );

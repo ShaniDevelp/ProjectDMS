@@ -1,9 +1,11 @@
 import "server-only";
+import type { BusinessProfile } from "./business";
 import { sql, type SQL } from "drizzle-orm";
 import { coversShop, shopRepIdSql, shopRepsSql } from "./coverage";
 import { connection } from "next/server";
 import { db } from "@/db";
 import type { InvoicePrintData } from "@/components/InvoicePrint";
+import type { GrnPrintData } from "@/components/GrnPrint";
 import { invoiceDelivery } from "@/lib/delivery-meta";
 import type { DocKind } from "@/lib/docs-meta";
 import { collectorSalespersonId, toReceiveSql } from "./collector";
@@ -104,6 +106,7 @@ export function badgeFor(kind: DocKind, r: Row): Badge {
 
 const LIST_SQL: Record<DocKind, SQL> = {
   sales_order: sql`SELECT d.id, c.id AS party_id, d.salesperson_id AS rep_id, d.no, d.date::text, d.status, d.closed, d.total, c.name AS party, sp.name AS extra,
+      d.loc_type, d.lat, d.lng, d.loc_accuracy_m, d.loc_captured_at, d.loc_text, d.loc_flag,
       ${soProgressSql(sql`d.id`)}
     FROM sales_orders d JOIN customers c ON c.id = d.customer_id LEFT JOIN salespersons sp ON sp.id = d.salesperson_id`,
   sales_invoice: sql`SELECT d.id, d.so_id, c.id AS party_id, d.salesperson_id AS rep_id, d.no, d.date::text, d.status, d.total, d.due_date::text, d.paid_now, d.paid_method, c.name AS party, sp.name AS extra,
@@ -183,6 +186,9 @@ export async function listDocs(kind: DocKind) {
     /** Sales returns only: what came back, why, and where the goods went. */
     /** Receipts only: reference no., who collected, and the invoices it paid (none = money on account). */
     receiptRef: (r.receipt_ref as string | null | undefined) ?? null,
+    /** Sales orders booked by a salesperson: gps / manual location, and why it looks wrong (if it does). */
+    locType: (r.loc_type as "gps" | "manual" | null | undefined) ?? null,
+    locFlag: (r.loc_flag as string | null | undefined) ?? null,
     receiptBy: (r.receipt_by as string | null | undefined) ?? null,
     against: ((r.against_json as { id: number; no: string; amount: number }[] | null | undefined) ?? []).map((a) => ({ id: Number(a.id), no: String(a.no), amount: Number(a.amount) })),
     returnItems: (r.return_items as string | null | undefined) ?? null,
@@ -216,7 +222,7 @@ export async function getDoc(kind: DocKind, id: number) {
   let lines: DocLine[] = [];
   let related: Related[] = [];
   let allocations: Row[] = [];
-  const itemCols = sql`it.name AS item_name, it.code AS item_code, it.pcs_per_carton, it.has_batch`;
+  const itemCols = sql`it.name AS item_name, it.code AS item_code, it.generic_name, it.pcs_per_carton, it.has_batch`;
   /** "B-123 (exp 2027-03-31)": the batch no. with its expiry, from the batch row or (drafts) the line itself. */
   const batchWithExpiry = sql`CASE WHEN coalesce(b.batch_no, l.batch_no) IS NULL THEN NULL
       ELSE coalesce(b.batch_no, l.batch_no) || coalesce(' (exp ' || coalesce(b.expiry_date, l.expiry_date) || ')', '') END AS batch`;
@@ -227,19 +233,29 @@ export async function getDoc(kind: DocKind, id: number) {
   switch (kind) {
     case "purchase_order":
       lines = await q(sql`SELECT l.*, ${itemCols},
-          coalesce((SELECT sum(gl.free_qty) FROM grn_lines gl JOIN grns g ON g.id = gl.grn_id WHERE gl.po_line_id = l.id AND g.status = 'submitted'), 0) AS free_received
+          coalesce((SELECT sum(gl.free_qty) FROM grn_lines gl JOIN grns g ON g.id = gl.grn_id WHERE gl.po_line_id = l.id AND g.status = 'submitted'), 0) AS free_received,
+          (SELECT string_agg(DISTINCT gb.batch_no || coalesce(' (exp ' || gb.expiry_date || ')', ''), ', ')
+             FROM grn_lines gl JOIN grns g ON g.id = gl.grn_id JOIN batches gb ON gb.id = gl.batch_id
+             WHERE gl.po_line_id = l.id AND g.status = 'submitted') AS batch
         FROM po_lines l JOIN items it ON it.id = l.item_id WHERE l.po_id = ${id} ORDER BY l.id`);
       related = await q(sql`SELECT 'grn' AS kind, id, no, status FROM grns WHERE po_id = ${id} ORDER BY id`);
       break;
     case "grn":
-      lines = await q(sql`SELECT l.*, ${itemCols}, ${batchWithExpiry} FROM grn_lines l JOIN items it ON it.id = l.item_id
+      lines = await q(sql`SELECT l.*, ${itemCols}, ${batchWithExpiry},
+          coalesce(b.batch_no, l.batch_no) AS batch_print, to_char(coalesce(b.expiry_date, l.expiry_date), 'DD-MM-YY') AS expiry_print
+        FROM grn_lines l JOIN items it ON it.id = l.item_id
         LEFT JOIN batches b ON b.id = l.batch_id WHERE l.grn_id = ${id} ORDER BY l.id`);
       related = await q(sql`
         SELECT 'purchase_order' AS kind, p.id, p.no, p.status FROM grns g JOIN purchase_orders p ON p.id = g.po_id WHERE g.id = ${id}
         UNION ALL SELECT 'purchase_bill', id, no, status FROM purchase_bills WHERE grn_id = ${id}`);
       break;
     case "purchase_bill":
-      lines = await q(sql`SELECT l.*, ${itemCols} FROM bill_lines l JOIN items it ON it.id = l.item_id WHERE l.bill_id = ${id} ORDER BY l.id`);
+      lines = await q(sql`SELECT l.*, ${itemCols},
+          CASE WHEN coalesce(b.batch_no, gl.batch_no) IS NULL THEN NULL
+            ELSE coalesce(b.batch_no, gl.batch_no) || coalesce(' (exp ' || coalesce(b.expiry_date, gl.expiry_date) || ')', '') END AS batch
+        FROM bill_lines l JOIN items it ON it.id = l.item_id
+        LEFT JOIN grn_lines gl ON gl.id = l.grn_line_id LEFT JOIN batches b ON b.id = gl.batch_id
+        WHERE l.bill_id = ${id} ORDER BY l.id`);
       related = await q(sql`
         SELECT 'grn' AS kind, g.id, g.no, g.status FROM purchase_bills b JOIN grns g ON g.id = b.grn_id WHERE b.id = ${id}
         UNION ALL SELECT 'supplier_payment', p.id, p.no, p.status FROM supplier_payment_allocations a
@@ -250,15 +266,20 @@ export async function getDoc(kind: DocKind, id: number) {
         JOIN purchase_bills b ON b.id = a.bill_id WHERE a.payment_id = ${id} ORDER BY a.id`);
       break;
     case "sales_order":
-      lines = await q(sql`SELECT l.*, ${itemCols} FROM so_lines l JOIN items it ON it.id = l.item_id WHERE l.so_id = ${id} ORDER BY l.id`);
+      lines = await q(sql`SELECT l.*, ${itemCols}, ${batchRowWithExpiry} FROM so_lines l JOIN items it ON it.id = l.item_id
+        LEFT JOIN batches b ON b.id = l.batch_id WHERE l.so_id = ${id} ORDER BY l.id`);
       related = await q(sql`SELECT 'sales_invoice' AS kind, id, no, status FROM sales_invoices WHERE so_id = ${id} ORDER BY id`);
       break;
     case "sales_invoice":
       lines = await q(sql`SELECT l.*, ${itemCols},
           (SELECT string_agg(coalesce(b.batch_no, '') || CASE WHEN b.expiry_date IS NOT NULL THEN ' (exp ' || b.expiry_date || ')' ELSE '' END
              || ' × ' || a.qty, ', ') FROM invoice_line_allocations a LEFT JOIN batches b ON b.id = a.batch_id
-             WHERE a.invoice_line_id = l.id AND a.batch_id IS NOT NULL) AS batch
-        FROM invoice_lines l JOIN items it ON it.id = l.item_id WHERE l.invoice_id = ${id} ORDER BY l.id`);
+             WHERE a.invoice_line_id = l.id AND a.batch_id IS NOT NULL) AS allocated_batch,
+          pb.batch_no || coalesce(' (exp ' || pb.expiry_date || ')', '') AS picked_batch
+        FROM invoice_lines l JOIN items it ON it.id = l.item_id LEFT JOIN batches pb ON pb.id = l.batch_id
+        WHERE l.invoice_id = ${id} ORDER BY l.id`);
+      // Submitted: the batches it left from. Draft: the batch picked for it, if any.
+      lines = lines.map((l) => ({ ...l, batch: l.allocated_batch ?? l.picked_batch ?? null }));
       related = await q(sql`
         SELECT 'sales_order' AS kind, s.id, s.no, s.status FROM sales_invoices i JOIN sales_orders s ON s.id = i.so_id WHERE i.id = ${id}
         UNION ALL SELECT 'sales_return', id, no, status FROM sales_returns WHERE invoice_id = ${id}
@@ -314,19 +335,35 @@ export async function customerContact(id: number) {
     : null;
 }
 
+/** The supplier these items were last received or ordered from (newest first), as a form value. */
+export async function lastSupplierOf(itemIds: number[]): Promise<string | undefined> {
+  const ids = itemIds.filter((i) => Number.isInteger(i) && i > 0);
+  if (!ids.length) return undefined;
+  const list = sql.join(ids.map((i) => sql`${i}`), sql`, `);
+  const [r] = await q<{ supplier_id: number }>(sql`
+    SELECT supplier_id FROM (
+      SELECT g.supplier_id, g.date, g.id FROM grns g JOIN grn_lines gl ON gl.grn_id = g.id
+        WHERE g.status = 'submitted' AND gl.item_id IN (${list})
+      UNION ALL
+      SELECT p.supplier_id, p.date, p.id FROM purchase_orders p JOIN po_lines pl ON pl.po_id = p.id
+        WHERE p.status = 'submitted' AND pl.item_id IN (${list})
+    ) x ORDER BY date DESC, id DESC LIMIT 1`);
+  return r ? String(r.supplier_id) : undefined;
+}
+
 export async function formOptions() {
-  const [items, customers, suppliers, warehouses, salespersons, territories, stock, batches, customerTypes] = await Promise.all([
-    q<{ id: number; code: string; name: string; pcs_per_carton: number; has_batch: boolean; buy_rate: string; sell_rate: string }>(
-      sql`SELECT id, code, name, pcs_per_carton, has_batch, buy_rate, sell_rate FROM items WHERE active ORDER BY name`,
+  const [items, customers, suppliers, warehouses, salespersons, territories, stock, batches, customerTypes, allBatches] = await Promise.all([
+    q<{ id: number; code: string; name: string; generic_name: string | null; pcs_per_carton: number; has_batch: boolean; buy_rate: string; sell_rate: string; sales_tax_pct: string }>(
+      sql`SELECT id, code, name, generic_name, pcs_per_carton, has_batch, buy_rate, sell_rate, sales_tax_pct FROM items WHERE active ORDER BY name`,
     ),
-    q<{ id: number; name: string; salesperson_id: number | null; credit_limit: string | null; credit_days: number; balance: string }>(
-      sql`SELECT c.id, c.name, ${shopRepIdSql()} AS salesperson_id, c.credit_limit, c.credit_days,
+    q<{ id: number; name: string; salesperson_id: number | null; credit_limit: string | null; credit_days: number; balance: string; awh_pct: string }>(
+      sql`SELECT c.id, c.name, ${shopRepIdSql()} AS salesperson_id, c.credit_limit, c.credit_days, c.awh_pct,
             (SELECT coalesce(sum(amount), 0) FROM party_ledger WHERE party_type = 'customer' AND party_id = c.id) AS balance
           FROM customers c WHERE NOT c.blocked ORDER BY c.name`,
     ),
     q<{ id: number; name: string }>(sql`SELECT id, name FROM suppliers ORDER BY name`),
     q<{ id: number; name: string; kind: string }>(sql`SELECT id, name, kind FROM warehouses WHERE active ORDER BY kind, name`),
-    q<{ id: number; name: string }>(sql`SELECT id, name FROM salespersons WHERE active AND role = 'salesperson' ORDER BY name`),
+    q<{ id: number; name: string }>(sql`SELECT id, name FROM salespersons WHERE active AND 'salesperson' = ANY(roles) ORDER BY name`),
     q<{ id: number; name: string; parent_id: number | null }>(sql`SELECT id, name, parent_id FROM territories ORDER BY name`),
     q<{ item_id: number; warehouse_id: number; qty: number }>(sql`SELECT item_id, warehouse_id, qty FROM stock_balances WHERE qty <> 0`),
     q<{ id: number; item_id: number; warehouse_id: number; batch_no: string; expiry_date: string | null; qty: number; days_left: number | null }>(
@@ -334,12 +371,16 @@ export async function formOptions() {
           FROM batch_balances bb JOIN batches b ON b.id = bb.batch_id WHERE bb.qty > 0 ORDER BY b.expiry_date NULLS LAST, b.id`,
     ),
     q<{ t: string }>(sql`SELECT customer_type AS t FROM customers WHERE customer_type IS NOT NULL GROUP BY 1 ORDER BY count(*) DESC, 1`),
+    q<{ id: number; item_id: number; batch_no: string; expiry_date: string | null }>(
+      sql`SELECT id, item_id, batch_no, expiry_date::text FROM batches ORDER BY expiry_date NULLS LAST, id`,
+    ),
   ]);
   return {
-    items: items.map((i) => ({ ...i, buy_rate: n(i.buy_rate), sell_rate: n(i.sell_rate) })),
+    items: items.map((i) => ({ ...i, buy_rate: n(i.buy_rate), sell_rate: n(i.sell_rate), sales_tax_pct: n(i.sales_tax_pct) })),
     customers: customers.map((c) => ({
       id: c.id,
       name: c.name,
+      awh_pct: n(c.awh_pct),
       salesperson_id: c.salesperson_id,
       credit_limit: c.credit_limit === null ? null : n(c.credit_limit),
       credit_days: Number(c.credit_days),
@@ -351,6 +392,8 @@ export async function formOptions() {
     territories,
     stock,
     customerTypes: customerTypes.map((r) => r.t),
+    /** Every batch, stock or not (sales forms list the empty ones greyed out). */
+    allBatches,
     batches: batches.map((b) => ({ ...b, qty: Number(b.qty), days_left: b.days_left === null ? null : Number(b.days_left) })),
   };
 }
@@ -379,7 +422,10 @@ export async function prefill(kind: DocKind, fromId: number) {
     case "sales_invoice": {
       const [so] = await q(sql`SELECT * FROM sales_orders WHERE id = ${fromId}`);
       if (!so) return null;
-      const lines = await q(sql`SELECT id AS so_line_id, item_id, greatest(qty - invoiced_qty, 0) AS qty, rate FROM so_lines WHERE so_id = ${fromId} ORDER BY id`);
+      const lines = await q(sql`SELECT sl.id AS so_line_id, sl.item_id, sl.batch_id, greatest(sl.qty - sl.invoiced_qty, 0) AS qty, sl.rate, sl.tp, sl.disc_pct, sl.tax_pct, sl.awh_pct,
+          greatest(sl.bonus_qty - coalesce((SELECT sum(il.bonus_qty) FROM invoice_lines il JOIN sales_invoices i ON i.id = il.invoice_id
+            WHERE il.so_line_id = sl.id AND i.status = 'submitted'), 0), 0) AS bonus_qty
+        FROM so_lines sl WHERE sl.so_id = ${fromId} ORDER BY sl.id`);
       return {
         header: { customerId: so.customer_id, soId: so.id, warehouseId: so.warehouse_id, salespersonId: so.salesperson_id, sourceNo: so.no },
         lines,
@@ -541,10 +587,18 @@ export async function stockReport() {
     FROM stock_balances sb JOIN items it ON it.id = sb.item_id JOIN warehouses w ON w.id = sb.warehouse_id
     WHERE sb.qty <> 0 OR EXISTS (SELECT 1 FROM so_lines sl WHERE sl.item_id = it.id)
     ORDER BY it.name, w.name`);
-  const batches = await q(sql`SELECT b.id AS batch_id, it.id AS item_id, it.code, it.name AS item, it.pcs_per_carton, w.id AS warehouse_id, w.name AS warehouse, w.kind AS place_kind, b.batch_no, b.expiry_date::text, bb.qty,
-      (b.expiry_date - ${today()}::date) AS days_left
-    FROM batch_balances bb JOIN batches b ON b.id = bb.batch_id JOIN items it ON it.id = bb.item_id JOIN warehouses w ON w.id = bb.warehouse_id
-    WHERE bb.qty > 0 ORDER BY b.expiry_date NULLS LAST, it.name`);
+  // Batches with stock (soonest expiry first), then batches with no stock anywhere (warehouse null, qty 0).
+  const batches = await q(sql`SELECT * FROM (
+      SELECT b.id AS batch_id, it.id AS item_id, it.code, it.generic_name, it.name AS item, it.pcs_per_carton, w.id AS warehouse_id, w.name AS warehouse,
+        w.kind AS place_kind, b.batch_no, b.expiry_date::text, bb.qty, (b.expiry_date - ${today()}::date) AS days_left, 0 AS empty
+      FROM batch_balances bb JOIN batches b ON b.id = bb.batch_id JOIN items it ON it.id = bb.item_id JOIN warehouses w ON w.id = bb.warehouse_id
+      WHERE bb.qty > 0
+      UNION ALL
+      SELECT b.id, it.id, it.code, it.generic_name, it.name, it.pcs_per_carton, NULL, NULL, NULL, b.batch_no, b.expiry_date::text, 0,
+        (b.expiry_date - ${today()}::date), 1
+      FROM batches b JOIN items it ON it.id = b.item_id
+      WHERE NOT EXISTS (SELECT 1 FROM batch_balances bb WHERE bb.batch_id = b.id AND bb.qty > 0)
+    ) x ORDER BY empty, expiry_date NULLS LAST, item`);
   return { rows, batches };
 }
 
@@ -618,7 +672,7 @@ export async function arAging() {
       FROM party_ledger pl WHERE pl.party_type = 'customer' GROUP BY 1, 2, 3 HAVING sum(pl.amount) <> 0
     )
     SELECT c.id, c.name, c.phone, c.territory_id, t.name AS territory, ${shopRepsSql()} AS salesperson,
-      (SELECT array_agg(s2.id) FROM salespersons s2 WHERE s2.role = 'salesperson' AND ${coversShop(sql`s2.id`)}) AS rep_ids, c.credit_limit, c.blocked,
+      (SELECT array_agg(s2.id) FROM salespersons s2 WHERE 'salesperson' = ANY(s2.roles) AND ${coversShop(sql`s2.id`)}) AS rep_ids, c.credit_limit, c.blocked,
       sum(oi.open) AS total,
       max(CASE WHEN oi.open > 0 AND oi.due < ${d}::date THEN ${d}::date - oi.due END) AS days_late,
       sum(CASE WHEN oi.due IS NULL OR oi.due >= ${d}::date THEN oi.open ELSE 0 END) AS not_due,
@@ -663,7 +717,7 @@ export async function salesInvoicesReport(from: string, to: string, f: SalesFilt
 export async function salesReportChoices() {
   const [customers, salespersons] = await Promise.all([
     q<{ id: number; name: string }>(sql`SELECT id, name FROM customers ORDER BY name`),
-    q<{ id: number; name: string }>(sql`SELECT id, name FROM salespersons WHERE role = 'salesperson' ORDER BY name`),
+    q<{ id: number; name: string }>(sql`SELECT id, name FROM salespersons WHERE 'salesperson' = ANY(roles) ORDER BY name`),
   ]);
   return { customers, salespersons };
 }
@@ -818,7 +872,7 @@ export async function mastersList(kind: string) {
   switch (kind) {
     case "customers":
       return q(sql`SELECT c.*, t.name AS territory, t.parent_id AS territory_parent_id, pt.name AS city, ${shopRepsSql()} AS salesperson,
-          (SELECT array_agg(s2.id) FROM salespersons s2 WHERE s2.role = 'salesperson' AND ${coversShop(sql`s2.id`)}) AS rep_ids,
+          (SELECT array_agg(s2.id) FROM salespersons s2 WHERE 'salesperson' = ANY(s2.roles) AND ${coversShop(sql`s2.id`)}) AS rep_ids,
           (SELECT coalesce(sum(amount),0) FROM party_ledger WHERE party_type='customer' AND party_id=c.id) AS balance,
           od.overdue, od.days_late,
           (SELECT max(i.date)::text FROM sales_invoices i WHERE i.customer_id = c.id AND i.status = 'submitted') AS last_sale
@@ -857,11 +911,11 @@ export async function mastersList(kind: string) {
           (SELECT array_agg(st.territory_id ORDER BY st.territory_id) FROM salesperson_territories st WHERE st.salesperson_id = s.id) AS territory_ids,
           (SELECT string_agg(t.name, ', ' ORDER BY t.name) FROM salesperson_territories st JOIN territories t ON t.id = st.territory_id
             WHERE st.salesperson_id = s.id) AS areas,
-          (SELECT count(*)::int FROM customers c WHERE s.role = 'salesperson' AND ${coversShop(sql`s.id`)}) AS customer_count,
+          (SELECT count(*)::int FROM customers c WHERE 'salesperson' = ANY(s.roles) AND ${coversShop(sql`s.id`)}) AS customer_count,
           (SELECT coalesce(sum(i.total), 0) FROM sales_invoices i WHERE i.salesperson_id = s.id AND i.status = 'submitted'
             AND i.date >= date_trunc('month', current_date)) AS sales_month,
           (SELECT coalesce(sum(pl.amount), 0) FROM party_ledger pl JOIN customers c ON c.id = pl.party_id
-            WHERE pl.party_type = 'customer' AND s.role = 'salesperson' AND ${coversShop(sql`s.id`)}) AS owed,
+            WHERE pl.party_type = 'customer' AND 'salesperson' = ANY(s.roles) AND ${coversShop(sql`s.id`)}) AS owed,
           (SELECT u.email FROM users u WHERE u.salesperson_id = s.id ORDER BY u.id LIMIT 1) AS login_email
         FROM salespersons s ORDER BY s.name`);
     case "territories":
@@ -882,24 +936,104 @@ export async function mastersList(kind: string) {
 }
 
 /** The paper copy of one submitted/draft invoice (what the print layout needs), built from `getDoc("sales_invoice", id)`. */
-export async function invoicePrintData(doc: NonNullable<Awaited<ReturnType<typeof getDoc>>>, business: string): Promise<InvoicePrintData> {
-  const { head, lines, related } = doc;
-  const contact = await customerContact(Number(head.party_id));
-  const so = related.find((r) => r.kind === "sales_order");
+/** The printed Purchase Receipt (goods receipt) sheet. */
+export async function grnPrintData(doc: NonNullable<Awaited<ReturnType<typeof getDoc>>>, business: BusinessProfile): Promise<GrnPrintData> {
+  const head = doc.head;
+  const [x] = await q<{ phone: string | null; address: string | null; po_no: string | null; po_date: string | null; warehouse: string | null }>(sql`
+    SELECT s.phone, s.address, p.no AS po_no, p.date::text AS po_date, w.name AS warehouse
+    FROM grns g JOIN suppliers s ON s.id = g.supplier_id JOIN warehouses w ON w.id = g.warehouse_id
+    LEFT JOIN purchase_orders p ON p.id = g.po_id WHERE g.id = ${head.id}`);
+  const str = (v: unknown) => (v === null || v === undefined || v === "" ? null : String(v));
   return {
     business,
     no: String(head.no),
     date: String(head.date),
-    dueDate: head.due_date ? String(head.due_date) : null,
+    status: String(head.status),
+    supplier: { name: String(head.party), phone: str(x?.phone), address: str(x?.address) },
+    warehouse: str(x?.warehouse),
+    poNo: str(x?.po_no),
+    poDate: str(x?.po_date),
+    supplierRef: str(head.supplier_ref),
+    remarks: str(head.remarks),
+    lines: doc.lines.map((l) => ({
+      item: String(l.item_name),
+      batchNo: str(l.batch_print),
+      expiry: str(l.expiry_print),
+      ppc: n(l.pcs_per_carton) || 1,
+      qty: n(l.qty),
+      free: n(l.free_qty),
+      rejected: n(l.rejected_qty),
+      rate: n(l.rate),
+      amount: n(l.amount),
+    })),
+    total: n(head.total),
+  };
+}
+
+export async function invoicePrintData(doc: NonNullable<Awaited<ReturnType<typeof getDoc>>>, business: BusinessProfile): Promise<InvoicePrintData> {
+  const { head, lines } = doc;
+  const id = Number(head.id);
+  const [x] = await q(sql`SELECT c.name, c.owner_name, c.phone, c.address, c.license_no, c.cnic,
+      coalesce(pt.name, t.name) AS region, so.no AS so_no, so.date::text AS so_date,
+      (SELECT u.name FROM deliveries d JOIN users u ON u.id = d.assigned_to
+        WHERE (d.invoice_id = i.id OR (i.so_id IS NOT NULL AND d.so_id = i.so_id)) AND d.status <> 'cancelled' ORDER BY d.id DESC LIMIT 1) AS delivery_man,
+      (SELECT a.actor FROM activity_log a WHERE a.entity_kind = 'sales_invoice' AND a.entity_id = i.id ORDER BY a.id LIMIT 1) AS made_by,
+      -- What the shop owed just before this invoice was posted (draft: owes now).
+      (SELECT coalesce(sum(pl.amount), 0) FROM party_ledger pl WHERE pl.party_type = 'customer' AND pl.party_id = i.customer_id
+        AND pl.id < coalesce((SELECT min(x.id) FROM party_ledger x WHERE x.voucher_type = 'sales_invoice' AND x.voucher_id = i.id), 9223372036854775807)) AS prev_balance
+    FROM sales_invoices i JOIN customers c ON c.id = i.customer_id
+    LEFT JOIN territories t ON t.id = c.territory_id LEFT JOIN territories pt ON pt.id = t.parent_id
+    LEFT JOIN sales_orders so ON so.id = i.so_id
+    WHERE i.id = ${id}`);
+  // Batch no. and expiry per line: the batches it left from (submitted), else the batch picked on it (draft).
+  const bt = await q<{ line_id: number; batch_no: string | null; expiry: string | null }>(sql`
+    SELECT l.id AS line_id,
+      coalesce((SELECT string_agg(b.batch_no, ', ' ORDER BY a.id) FROM invoice_line_allocations a JOIN batches b ON b.id = a.batch_id WHERE a.invoice_line_id = l.id), pb.batch_no) AS batch_no,
+      coalesce((SELECT string_agg(to_char(b.expiry_date, 'Mon-YY'), ', ' ORDER BY a.id) FROM invoice_line_allocations a JOIN batches b ON b.id = a.batch_id
+        WHERE a.invoice_line_id = l.id AND b.expiry_date IS NOT NULL), to_char(pb.expiry_date, 'Mon-YY')) AS expiry
+    FROM invoice_lines l LEFT JOIN batches pb ON pb.id = l.batch_id WHERE l.invoice_id = ${id}`);
+  const s = (v: unknown) => (v === null || v === undefined || v === "" ? null : String(v));
+  return {
+    business,
+    no: String(head.no),
+    date: String(head.date),
+    dueDate: s(head.due_date),
     status: String(head.status),
     paymentLabel: String(head.badge?.label ?? ""),
-    customer: contact ?? { name: String(head.party), owner: null, phone: null, address: null },
-    salesperson: head.extra ? String(head.extra) : null,
-    orderNo: so ? String(so.no) : null,
-    lines: lines.map((l) => ({ item: String(l.item_name), code: String(l.item_code), ppc: n(l.pcs_per_carton) || 1, qty: n(l.qty), rate: n(l.rate), amount: n(l.amount) })),
+    customer: {
+      name: s(x?.name) ?? String(head.party),
+      owner: s(x?.owner_name),
+      phone: s(x?.phone),
+      address: s(x?.address),
+      licenseNo: s(x?.license_no),
+      cnic: s(x?.cnic),
+      region: s(x?.region),
+    },
+    salesperson: s(head.extra),
+    deliveryMan: s(x?.delivery_man),
+    madeBy: s(x?.made_by),
+    orderNo: s(x?.so_no),
+    orderDate: s(x?.so_date),
+    lines: lines.map((l) => {
+      const b = bt.find((r) => Number(r.line_id) === Number(l.id));
+      return {
+        item: String(l.item_name),
+        batchNo: b?.batch_no ?? null,
+        expiry: b?.expiry ?? null,
+        ppc: n(l.pcs_per_carton) || 1,
+        qty: n(l.qty),
+        tp: n(l.tp),
+        bonus: n(l.bonus_qty),
+        discPct: n(l.disc_pct),
+        taxPct: n(l.tax_pct),
+        awhPct: n(l.awh_pct),
+        amount: n(l.amount),
+      };
+    }),
     total: n(head.total),
     paid: Math.max(0, n(head.total) - n(head.open)),
     due: n(head.open),
-    remarks: head.remarks ? String(head.remarks) : null,
+    prevBalance: n(x?.prev_balance),
+    remarks: s(head.remarks),
   };
 }

@@ -323,9 +323,7 @@ export default async function Dashboard() {
 
         <Panel title="Needs attention">
           {todo.length === 0 ? (
-            <EmptyState icon={ThumbsUpIcon} title="All clear" tone="good">
-              Nothing needs your attention right now.
-            </EmptyState>
+            <EmptyState icon={ThumbsUpIcon} title="All clear" tone="good" />
           ) : (
             <ul className="divide-y">
               {todo.map((t) => (

@@ -78,7 +78,8 @@ export default async function StockPage({ searchParams }: PageProps<"/reports/st
 
   const batches = rawBatches.map((b) => {
     const days = b.days_left === null ? null : n(b.days_left);
-    return { b, days, warn: days !== null && days <= EXPIRY_WARN_DAYS };
+    const empty = n(b.empty) === 1;
+    return { b, days, empty, warn: !empty && days !== null && days <= EXPIRY_WARN_DAYS };
   });
 
   // Places for the tabs (in name order), with row counts.
@@ -116,8 +117,7 @@ export default async function StockPage({ searchParams }: PageProps<"/reports/st
   return (
     <>
       <PageHeader
-        title="Stock Balance"
-        subtitle="What you have, where it is, what’s already promised to shops, and what’s about to expire."
+        title="Stock Balance"
         actions={
           <>
             <Link className="btn" href="/docs/stock_transfer/new">
@@ -168,16 +168,14 @@ export default async function StockPage({ searchParams }: PageProps<"/reports/st
           <Summary label="Stock value" value={fmtMoney(totalValue)} hint={`${itemsInStock} item${itemsInStock === 1 ? "" : "s"} · at average cost`} href={href({})} active={!filtered} />
           <Summary
             label="Low stock"
-            value={lowItems ? `${lowItems} item${lowItems === 1 ? "" : "s"}` : "None"}
-            hint="Time to reorder"
+            value={lowItems ? `${lowItems} item${lowItems === 1 ? "" : "s"}` : "None"}
             tone={lowItems ? "amber" : "green"}
             href={href({ show: "low" })}
             active={show === "low"}
           />
           <Summary
             label="Promised > in stock"
-            value={shortRows.length ? `${shortRows.length} row${shortRows.length === 1 ? "" : "s"}` : "None"}
-            hint="Shops ordered more than you have"
+            value={shortRows.length ? `${shortRows.length} row${shortRows.length === 1 ? "" : "s"}` : "None"}
             tone={shortRows.length ? "red" : "green"}
             href={href({ show: "short" })}
             active={show === "short"}
@@ -185,7 +183,7 @@ export default async function StockPage({ searchParams }: PageProps<"/reports/st
           <Summary
             label={`Expiring ≤ ${EXPIRY_WARN_DAYS} days`}
             value={expiring.length ? `${expiring.length} batch${expiring.length === 1 ? "" : "es"}` : "None"}
-            hint={expired.length ? `${expired.length} already expired` : "Sell these first"}
+            hint={expired.length ? `${expired.length} already expired` : undefined}
             tone={expired.length ? "red" : expiring.length ? "amber" : "green"}
             href={href({ show: "expiring" }, "#batches")}
             active={show === "expiring"}
@@ -236,10 +234,7 @@ export default async function StockPage({ searchParams }: PageProps<"/reports/st
         }
       >
         {raw.length === 0 ? (
-          <ReportEmpty icon={PackageIcon} title="No stock yet.">
-            Receive goods with a <ReportLink href="/docs/grn/new">Goods Receipt</ReportLink> or enter opening stock with{" "}
-            <ReportLink href="/docs/stock_adjustment/new">Adjust stock → Opening</ReportLink>.
-          </ReportEmpty>
+          <ReportEmpty icon={PackageIcon} title="No stock yet." />
         ) : (
           <>
             {show === "expiring" ? (
@@ -337,11 +332,9 @@ export default async function StockPage({ searchParams }: PageProps<"/reports/st
         )}
       </ReportSection>
 
-      <ReportSection id="batches" className="scroll-mt-4" title="Batches by expiry" icon={CalendarClockIcon} description="Soonest first · sales take from the top batch automatically">
+      <ReportSection id="batches" className="scroll-mt-4" title="Batches by expiry" icon={CalendarClockIcon} description="Soonest first">
         {rawBatches.length === 0 ? (
-          <ReportEmpty icon={CalendarClockIcon} title="No batch-tracked stock.">
-            Tick “Track batch &amp; expiry” on an item to see its batches here.
-          </ReportEmpty>
+          <ReportEmpty icon={CalendarClockIcon} title="No batch-tracked stock." />
         ) : shownBatches.length === 0 ? (
           show === "expiring" ? (
             <ReportEmpty icon={CircleCheckIcon} title="Nothing expires soon." />
@@ -362,22 +355,22 @@ export default async function StockPage({ searchParams }: PageProps<"/reports/st
               </tr>
             </thead>
             <tbody>
-              {bp.rows.map(({ b, days }, i) => {
-                const isExpired = days !== null && days < 0;
-                const tone = days === null ? "gray" : isExpired ? "red" : days <= 30 ? "red" : days <= EXPIRY_WARN_DAYS ? "amber" : "green";
-                const label = days === null ? "No expiry" : isExpired ? `Expired ${-days}d ago` : days === 0 ? "Expires today" : `${days}d left`;
+              {bp.rows.map(({ b, days, empty }, i) => {
+                const isExpired = !empty && days !== null && days < 0;
+                const tone = empty ? "gray" : days === null ? "gray" : isExpired ? "red" : days <= 30 ? "red" : days <= EXPIRY_WARN_DAYS ? "amber" : "green";
+                const label = empty ? "No stock" : days === null ? "No expiry" : isExpired ? `Expired ${-days}d ago` : days === 0 ? "Expires today" : `${days}d left`;
                 return (
-                  <tr key={i} className={isExpired ? "bg-red-50/50 hover:bg-red-50" : ""}>
+                  <tr key={i} className={isExpired ? "bg-red-50/50 hover:bg-red-50" : empty ? "text-muted-foreground" : ""}>
                     <td>
                       <span className="font-medium text-foreground">{s(b.item)}</span>
-                      <div className="text-xs text-muted-foreground">{s(b.code)}</div>
+                      <div className="text-xs text-muted-foreground">{s(b.generic_name) || (s(b.code) !== s(b.item) ? s(b.code) : "")}</div>
                     </td>
                     <td className="whitespace-nowrap">
-                      {s(b.warehouse)}
+                      {empty ? "—" : s(b.warehouse)}
                     </td>
                     <td className="font-mono text-xs">{s(b.batch_no)}</td>
                     <td className="whitespace-nowrap">{b.expiry_date ? fmtDate(s(b.expiry_date)) : "—"}</td>
-                    <td className="num whitespace-nowrap">{fmtQty(n(b.qty), n(b.pcs_per_carton))}</td>
+                    <td className="num whitespace-nowrap">{empty ? "0" : fmtQty(n(b.qty), n(b.pcs_per_carton))}</td>
                     <td>
                       <Badge label={label} tone={tone} />
                     </td>

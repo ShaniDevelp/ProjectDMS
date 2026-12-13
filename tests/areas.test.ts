@@ -17,10 +17,10 @@ afterAll(closeDb);
 
 describe("areas are City → Sub-area", () => {
   it("a sub-area needs a city, and there is no third level", async () => {
-    await expect(saveTerritory({ name: "Gulberg", level: "area" })).rejects.toThrow(/city/i);
+    await expect(saveTerritory({ name: "Gulberg", level: "area" })).rejects.toThrow(/main area/i);
     const gulberg = await saveTerritory({ name: "Gulberg", level: "area", parentId: s.city.id });
     expect(gulberg.parentId).toBe(s.city.id);
-    await expect(saveTerritory({ name: "Block A", level: "area", parentId: gulberg.id })).rejects.toThrow(/only be added inside a city/);
+    await expect(saveTerritory({ name: "Block A", level: "area", parentId: gulberg.id })).rejects.toThrow(/only be added inside a main area/);
     // A city with sub-areas can't itself become a sub-area.
     const karachi = await saveTerritory({ name: "Karachi", level: "city" });
     await expect(saveTerritory({ name: "Lahore", level: "area", parentId: karachi.id }, s.city.id)).rejects.toThrow(/has sub-areas/);

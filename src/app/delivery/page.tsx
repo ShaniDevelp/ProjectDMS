@@ -46,7 +46,7 @@ export default async function DeliveryHome() {
       {s.open.length === 0 ? (
         <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed bg-card px-4 py-10 text-center text-sm text-muted-foreground">
           <TruckIcon className="size-8 text-muted-foreground/60" />
-          No stops assigned to you. New ones appear here by themselves when your administrator assigns them.
+          No stops assigned to you.
         </div>
       ) : (
         <ul className="space-y-3">

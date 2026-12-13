@@ -7,6 +7,7 @@ import { RepNotLinked } from "@/components/RepNotLinked";
 import { Badge, Card, PageHeader } from "@/components/ui";
 import { fmtMoney, fmtQty } from "@/lib/docs-meta";
 import { requireRep } from "@/server/auth/dal";
+import { OrderLocationView } from "@/components/OrderLocationView";
 import { repOrder } from "@/server/rep";
 
 export const metadata: Metadata = { title: "Order · Bayyan" };
@@ -53,8 +54,9 @@ export default async function RepOrderPage({ params, searchParams }: PageProps<"
           </div>
           <Badge label={o.badge.label} tone={o.badge.tone} />
         </div>
-        {(o.phone || o.remarks) && (
+        {(o.phone || o.remarks || Boolean(o.location.loc_type)) && (
           <div className="mt-3 grid gap-2 border-t pt-3 text-sm">
+            <OrderLocationView loc={o.location} />
             {o.phone && (
               <a className="btn h-11 w-full sm:w-auto sm:justify-self-start" href={`tel:${o.phone}`}>
                 <PhoneIcon /> Call shop · {o.phone}

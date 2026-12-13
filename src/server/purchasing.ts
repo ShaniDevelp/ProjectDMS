@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, ilike, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db, type Tx } from "@/db";
 import {
@@ -11,6 +11,7 @@ import {
   purchaseOrders,
   supplierPaymentAllocations,
   supplierPayments,
+  suppliers,
 } from "@/db/schema";
 import { autoAllocate, checkAllocations, openDocs } from "./allocation";
 import { nextNo, SERIES } from "./numbering";
@@ -42,8 +43,28 @@ export const poInput = z.object({
     .refine((ls) => ls.every((l) => l.qty + l.freeQty > 0), "Each line needs a qty or free qty above 0"),
 });
 
+/** Value the supplier picker sends for "Other". */
+export const OTHER_SUPPLIER = "other";
+
+/** "Other" in the supplier picker → the supplier named "Other" (made the first time it is used). */
+async function withOtherSupplier(input: unknown): Promise<unknown> {
+  const raw = input as Record<string, unknown> | null;
+  if (!raw || raw.supplierId !== OTHER_SUPPLIER) return input;
+  return { ...raw, supplierId: await otherSupplierId() };
+}
+
+export async function otherSupplierId(): Promise<number> {
+  const find = async () => (await db.select({ id: suppliers.id }).from(suppliers).where(ilike(suppliers.name, "other")).limit(1))[0];
+  const found = await find();
+  if (found) return found.id;
+  await db.insert(suppliers).values({ name: "Other" }).onConflictDoNothing();
+  const made = await find();
+  if (!made) throw new DomainError("Could not set up the supplier \"Other\"");
+  return made.id;
+}
+
 export async function createPurchaseOrder(input: unknown) {
-  const v = poInput.parse(input);
+  const v = poInput.parse(await withOtherSupplier(input));
   return db.transaction(async (tx) => {
     const lines = v.lines.map((l) => ({ ...l, amount: round2(l.qty * l.rate) }));
     const total = round2(lines.reduce((s, l) => s + l.amount, 0));
@@ -63,6 +84,52 @@ export async function createPurchaseOrder(input: unknown) {
       .values(lines.map((l) => ({ poId: po.id, itemId: l.itemId, qty: l.qty, freeQty: l.freeQty, rate: r(l.rate), amount: m(l.amount) })));
     return po;
   });
+}
+
+/** Purchase order with "Receive goods": what arrived per line, on top of the order itself. */
+const receiveLines = z.array(
+  z.object({
+    itemId: z.coerce.number().int().positive(),
+    rejectedQty: z.coerce.number().int().min(0).default(0),
+    batchNo: z.string().optional().nullable(),
+    expiryDate: z.string().optional().nullable(),
+  }),
+);
+
+/**
+ * "Receive goods" on a new purchase order: the order is saved and confirmed, then a goods receipt for all of it is
+ * made from it (draft). The caller submits that receipt, so a problem there leaves it as a draft to fix.
+ * Batch no. / expiry of batch-tracked items are checked first, so nothing is saved when they are missing.
+ */
+export async function createPurchaseOrderReceived(input: unknown) {
+  const raw = (await withOtherSupplier(input)) as Record<string, unknown>;
+  const v = poInput.parse(raw);
+  const extra = receiveLines.parse(raw.lines);
+  const batched = await db.select({ id: items.id, name: items.name }).from(items).where(and(inArray(items.id, v.lines.map((l) => l.itemId)), eq(items.hasBatch, true)));
+  const missing = v.lines.filter((l, i) => batched.some((b) => b.id === l.itemId) && (!extra[i]?.batchNo?.trim() || !extra[i]?.expiryDate));
+  if (missing.length) throw new DomainError(`Enter the batch no. and expiry date for: ${missing.map((l) => batched.find((b) => b.id === l.itemId)?.name).join(", ")}`);
+  const po = await createPurchaseOrder(v);
+  await submitPurchaseOrder(po.id);
+  const pls = await db.select().from(poLines).where(eq(poLines.poId, po.id)).orderBy(poLines.id);
+  const grn = await createGrn({
+    supplierId: po.supplierId,
+    poId: po.id,
+    warehouseId: po.warehouseId,
+    date: po.date,
+    supplierRef: typeof raw.supplierRef === "string" && raw.supplierRef.trim() ? raw.supplierRef.trim() : null,
+    remarks: po.remarks,
+    lines: pls.map((pl, i) => ({
+      poLineId: pl.id,
+      itemId: pl.itemId,
+      qty: pl.qty,
+      freeQty: pl.freeQty,
+      rate: toNum(pl.rate),
+      rejectedQty: extra[i]?.rejectedQty ?? 0,
+      batchNo: extra[i]?.batchNo ?? null,
+      expiryDate: extra[i]?.expiryDate || null,
+    })),
+  });
+  return { po, grn };
 }
 
 async function lockPo(tx: Tx, id: number) {
@@ -137,7 +204,7 @@ export const grnInput = z.object({
 });
 
 export async function createGrn(input: unknown) {
-  const v = grnInput.parse(input);
+  const v = grnInput.parse(await withOtherSupplier(input));
   return db.transaction(async (tx) => {
     const lines = v.lines.filter((l) => l.qty > 0 || l.rejectedQty > 0 || l.freeQty > 0);
     assert(lines.length > 0, "Enter a received, free or rejected qty on at least one line");

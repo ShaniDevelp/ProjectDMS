@@ -12,8 +12,13 @@ import { INVOICE_DELIVERY } from "@/lib/delivery-meta";
 import { QtyBreakdown, freeTotalsText } from "@/components/QtyBreakdown";
 import { DOC_META, docHref, fmtMoney, fmtQty, rateLabel, type DocKind } from "@/lib/docs-meta";
 import { listAttachments } from "@/server/attachments";
+import { priceLine } from "@/lib/pricing";
+import { InvoiceLayoutButton } from "@/components/InvoiceLayoutButton";
 import { InvoicePrint, type InvoicePrintData } from "@/components/InvoicePrint";
-import { getDoc, invoicePrintData, listDocs } from "@/server/queries";
+import { GrnPrint } from "@/components/GrnPrint";
+import { getDoc, grnPrintData, invoicePrintData, listDocs } from "@/server/queries";
+import { OrderLocationView } from "@/components/OrderLocationView";
+import { getBusiness } from "@/server/business";
 
 const n = (v: unknown) => Number(v ?? 0);
 
@@ -70,7 +75,9 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
   const pendingLabel: Partial<Record<DocKind, string>> = { purchase_order: "To receive", grn: "To bill", sales_order: "To deliver" };
   const pendLabel = pendingLabel[k];
   const showPending = Boolean(pendLabel) && head.status !== "cancelled" && !head.closed;
-  const hasBatchCol = k === "grn" || k === "sales_invoice" || k === "stock_transfer" || k === "stock_adjustment";
+  /** Sales order / invoice: bonus, T.P, discount and taxes per line. */
+  const isSale = k === "sales_order" || k === "sales_invoice";
+  const hasBatchCol = k === "grn" || k === "purchase_order" || k === "purchase_bill" || k === "sales_order" || k === "sales_invoice" || k === "stock_transfer" || k === "stock_adjustment";
   const totalAmount = lines.reduce((s, l) => s + n(l.amount), 0);
   // Supplier scheme: free pieces on PO / GRN lines.
   const hasFreeCol = (k === "purchase_order" || k === "grn") && lines.some((l) => n(l.free_qty) > 0);
@@ -78,12 +85,16 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
 
   // The paper copy of an invoice (shown only when printing; the rest of the page is hidden then).
   let print: InvoicePrintData | null = null;
-  if (k === "sales_invoice") print = await invoicePrintData(doc, admin.distributorName);
+  const business = k === "sales_invoice" ? await getBusiness(admin.distributorId) : null;
+  if (business) print = await invoicePrintData(doc, business);
+  // The paper Purchase Receipt (goods receipt).
+  const grnPrint = k === "grn" ? await grnPrintData(doc, await getBusiness(admin.distributorId)) : null;
 
   return (
     <>
       {print && <InvoicePrint d={print} />}
-      <div className={print ? "print:hidden" : undefined}>
+      {grnPrint && <GrnPrint d={grnPrint} />}
+      <div className={print || grnPrint ? "print:hidden" : undefined}>
       <PageHeader
         title={
           <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -111,7 +122,8 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
                 <AssignDelivery invoiceId={head.id} no={head.no} customer={String(head.party)} men={men} />
               ) : null
             }
-            printable={k === "sales_invoice" || k === "purchase_order"}
+            printable={k === "sales_invoice" || k === "purchase_order" || k === "grn"}
+            extra={business ? <InvoiceLayoutButton business={business} /> : null}
           />
         }
       />
@@ -191,6 +203,11 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
           {head.supplier_ref ? <Field label="Challan no.">{String(head.supplier_ref)}</Field> : null}
           {head.reason && k === "sales_return" ? <Field label="Reason">{String(head.reason)}</Field> : null}
           {head.remarks ? <Field label="Remarks">{String(head.remarks)}</Field> : null}
+          {k === "sales_order" && head.loc_type ? (
+            <Field label="Location">
+              <OrderLocationView loc={head} />
+            </Field>
+          ) : null}
         </div>
       </Card>
 
@@ -225,8 +242,19 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
                   {showPending && <th className="num">{pendLabel}</th>}
                   {hasBatchCol && <th>Batch / expiry</th>}
                   {k === "sales_return" && <th>Condition</th>}
-                  {hasMoneyLines && <th className="num">{rateLabel(k)}</th>}
-                  {hasMoneyLines && <th className="num">Amount</th>}
+                  {isSale ? (
+                    <>
+                      <th className="num">Bonus</th>
+                      <th className="num">T.P</th>
+                      <th className="num">Disc %</th>
+                      <th className="num whitespace-nowrap">Net Rate</th>
+                      <th className="num whitespace-nowrap">Sale Tax</th>
+                      <th className="num whitespace-nowrap">AWH Tax</th>
+                    </>
+                  ) : (
+                    hasMoneyLines && <th className="num">{rateLabel(k)}</th>
+                  )}
+                  {hasMoneyLines && <th className="num whitespace-nowrap">{isSale ? "Net Amount" : "Amount"}</th>}
                 </tr>
               </thead>
               <tbody>
@@ -237,13 +265,17 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
                   const pct = qty ? Math.min(100, Math.round((done / qty) * 100)) : 0;
                   const pending = Math.max(0, qty - done);
                   const free = hasFreeCol ? n(l.free_qty) : 0;
+                  const sp = isSale
+                    ? priceLine({ qty, tp: n(l.tp), discPct: n(l.disc_pct), taxPct: n(l.tax_pct), awhPct: n(l.awh_pct), bonus: n(l.bonus_qty) })
+                    : null;
+                  const pctText = (v: number, amt: number) => (v ? `${amt ? fmtMoney(amt) : ""} (${v}%)` : "—");
                   return (
                     <tr key={String(l.id)}>
                       <td className="text-muted-foreground/70 tabular-nums">{i + 1}</td>
                       <td>
                         <div className="font-medium text-foreground">{String(l.item_name)}</div>
                         <div className="text-xs text-muted-foreground">
-                          {String(l.item_code)}
+                          {isSale && l.generic_name ? String(l.generic_name) : String(l.item_code)}
                           {ppc > 1 ? ` · ${ppc} pcs/ctn` : ""}
                         </div>
                       </td>
@@ -279,9 +311,19 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
                           {pending ? <span className="font-medium text-amber-700">{fmtQty(pending, ppc)}</span> : <span className="text-emerald-700">Done</span>}
                         </td>
                       )}
-                      {hasBatchCol && <td className="text-xs text-muted-foreground">{l.batch ? String(l.batch) : l.has_batch ? "auto" : ""}</td>}
+                      {hasBatchCol && <td className="text-xs text-muted-foreground">{l.batch ? String(l.batch) : l.has_batch && isSale ? "Auto (soonest expiry)" : ""}</td>}
                       {k === "sales_return" && <td className="capitalize">{String(l.condition)}</td>}
-                      {hasMoneyLines && (
+                      {sp && (
+                        <>
+                          <td className="num whitespace-nowrap">{n(l.bonus_qty) ? n(l.bonus_qty) : <span className="text-muted-foreground/40">—</span>}</td>
+                          <td className="num whitespace-nowrap">{fmtMoney(n(l.tp))}</td>
+                          <td className="num whitespace-nowrap">{n(l.disc_pct) ? `${n(l.disc_pct)}%` : <span className="text-muted-foreground/40">—</span>}</td>
+                          <td className="num whitespace-nowrap">{fmtMoney(sp.netRate)}</td>
+                          <td className="num whitespace-nowrap text-xs">{pctText(n(l.tax_pct), sp.tax)}</td>
+                          <td className="num whitespace-nowrap text-xs">{pctText(n(l.awh_pct), sp.awh)}</td>
+                        </>
+                      )}
+                      {hasMoneyLines && !sp && (
                         <td className="num whitespace-nowrap">
                           <div>{fmtMoney(n(l.rate))}</div>
                           {ppc > 1 && <div className="text-xs text-muted-foreground">{fmtMoney(n(l.rate) * ppc)}/ctn</div>}
@@ -308,7 +350,7 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
                         (showPending ? 1 : 0) +
                         (hasBatchCol ? 1 : 0) +
                         (k === "sales_return" ? 1 : 0) +
-                        1
+                        (isSale ? 6 : 1)
                       }
                       className="text-right text-muted-foreground"
                     >

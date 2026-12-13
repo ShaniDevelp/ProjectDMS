@@ -76,9 +76,6 @@ function MasterDeleteDialog({
       }}
     >
       <p>It will be removed from {MASTER_TITLES[kind]} permanently.</p>
-      <p className="text-xs text-muted-foreground">
-        Only records that were never used can be deleted. If it appears on any order, invoice or stock entry, you’ll be told how to retire it instead.
-      </p>
     </ConfirmDialog>
   );
 }

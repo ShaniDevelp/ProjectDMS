@@ -3,6 +3,7 @@ import { and, asc, eq, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import { authDb, db, runAsTenant } from "@/db";
 import { salespersons, USER_ROLES, userTokens, users, type UserRole } from "@/db/schema";
+import { normRoles } from "@/lib/roles";
 import { DomainError } from "../util";
 import { emailSchema, issueToken } from "./service";
 import { destroyUserSessions, type SessionUser } from "./session";
@@ -14,6 +15,8 @@ export type TeamMember = {
   name: string;
   email: string;
   role: UserRole;
+  /** Every role of the login (salesperson + delivery can be combined). */
+  roles: UserRole[];
   status: "invited" | "active" | "disabled";
   salespersonId: number | null;
   salespersonName: string | null;
@@ -30,6 +33,7 @@ export async function listTeam(actor: SessionUser): Promise<TeamMember[]> {
       name: users.name,
       email: users.email,
       role: users.role,
+      roles: users.roles,
       status: users.status,
       salespersonId: users.salespersonId,
       lastLoginAt: users.lastLoginAt,
@@ -43,6 +47,7 @@ export async function listTeam(actor: SessionUser): Promise<TeamMember[]> {
   const spName = new Map(sp.map((s) => [s.id, s.name]));
   return rows.map((r) => ({
     ...r,
+    roles: normRoles(r.roles?.length ? r.roles : [r.role]),
     linkExpiresAt: r.linkExpiresAt ? new Date(r.linkExpiresAt) : null,
     salespersonName: r.salespersonId ? (spName.get(r.salespersonId) ?? null) : null,
   }));
@@ -51,25 +56,29 @@ export async function listTeam(actor: SessionUser): Promise<TeamMember[]> {
 const ROLE_WORD: Record<UserRole, string> = { admin: "an administrator", salesperson: "a salesperson", delivery: "a delivery rider" };
 
 /**
- * Every login belongs to one employee (Setup → Employees) of the same role, and an employee has at most one login.
- * `syncRole`: editing a login's role may carry its own employee along to the new role.
+ * Every login belongs to one employee (Setup → Employees) who has that role, and an employee has at most one login.
+ * The login gets all of the employee's roles. `syncRole`: editing a login's role may carry its own employee along to the new role.
  */
 async function checkEmployee(actor: SessionUser, id: number | null | undefined, role: UserRole, opts: { exceptUserId?: number; syncRole?: boolean } = {}) {
   if (!id) throw new DomainError("Pick the employee this login is for");
   // Tenant-scoped read: another distributor's employee id simply doesn't exist here.
   const [emp] = await runAsTenant(actor.distributorId, () =>
-    db.select({ id: salespersons.id, name: salespersons.name, role: salespersons.role, active: salespersons.active }).from(salespersons).where(eq(salespersons.id, id)),
+    db.select({ id: salespersons.id, name: salespersons.name, role: salespersons.role, roles: salespersons.roles, active: salespersons.active }).from(salespersons).where(eq(salespersons.id, id)),
   );
   if (!emp) throw new DomainError("Unknown employee");
-  if (emp.role !== role && !opts.syncRole) throw new DomainError(`${emp.name} is not ${ROLE_WORD[role]}. Pick an employee with that role, or change their role in Setup → Employees.`);
+  const has = normRoles(emp.roles?.length ? emp.roles : [emp.role]);
+  if (!has.includes(role) && !opts.syncRole) throw new DomainError(`${emp.name} is not ${ROLE_WORD[role]}. Pick an employee with that role, or change their role in Setup → Employees.`);
   const [taken] = await authDb
     .select({ id: users.id, email: users.email })
     .from(users)
     .where(and(eq(users.distributorId, actor.distributorId), eq(users.salespersonId, emp.id), opts.exceptUserId ? ne(users.id, opts.exceptUserId) : undefined))
     .limit(1);
   if (taken) throw new DomainError(`${emp.name} already has a login (${taken.email}).`);
-  if (emp.role !== role) await runAsTenant(actor.distributorId, () => db.update(salespersons).set({ role }).where(eq(salespersons.id, emp.id)));
-  return emp;
+  if (!has.includes(role)) {
+    await runAsTenant(actor.distributorId, () => db.update(salespersons).set({ role, roles: [role] }).where(eq(salespersons.id, emp.id)));
+    return { ...emp, roles: [role] };
+  }
+  return { ...emp, roles: has };
 }
 
 async function targetOf(actor: SessionUser, userId: number) {
@@ -101,7 +110,7 @@ export async function inviteUser(actor: SessionUser, input: unknown) {
   try {
     [user] = await authDb
       .insert(users)
-      .values({ distributorId: actor.distributorId, name: emp.name, email: v.email, role: v.role, status: "invited", salespersonId: emp.id })
+      .values({ distributorId: actor.distributorId, name: emp.name, email: v.email, role: v.role, roles: emp.roles, status: "invited", salespersonId: emp.id })
       .returning();
   } catch (e) {
     const code = (e as { cause?: { code?: string } })?.cause?.code ?? (e as { code?: string })?.code;
@@ -134,9 +143,10 @@ export async function updateUser(actor: SessionUser, userId: number, input: unkn
   if (u.id === actor.id && v.role !== "admin") throw new DomainError("You can't remove your own admin role");
   // Keeping the same employee while changing the role moves that employee to the new role too.
   const emp = await checkEmployee(actor, v.salespersonId, v.role, { exceptUserId: u.id, syncRole: v.salespersonId === u.salespersonId });
-  await authDb.update(users).set({ name: emp.name, role: v.role, salespersonId: emp.id }).where(eq(users.id, u.id));
-  // Role changed → drop their sessions so the new permissions apply from the next sign-in.
-  if (u.role !== v.role) await destroyUserSessions(u.id);
+  await authDb.update(users).set({ name: emp.name, role: v.role, roles: emp.roles, salespersonId: emp.id }).where(eq(users.id, u.id));
+  // Roles changed → drop their sessions so the new permissions apply from the next sign-in.
+  const before = normRoles(u.roles?.length ? u.roles : [u.role]);
+  if (u.role !== v.role || before.join() !== emp.roles.join()) await destroyUserSessions(u.id);
 }
 
 export async function setActive(actor: SessionUser, userId: number, active: boolean) {

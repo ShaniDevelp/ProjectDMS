@@ -427,7 +427,7 @@ export function DeliveryBoard({ initial }: { initial: AdminDeliveryData }) {
         )}
       </section>
 
-      <Modal open={assigning} title={`Assign ${chosen.length} item${chosen.length === 1 ? "" : "s"}`} subtitle="They appear on the delivery man's phone straight away." onClose={() => setAssigning(false)}>
+      <Modal open={assigning} title={`Assign ${chosen.length} item${chosen.length === 1 ? "" : "s"}`} onClose={() => setAssigning(false)}>
         <div className="space-y-3">
           <label className="block">
             <span className="label">Delivery man *</span>

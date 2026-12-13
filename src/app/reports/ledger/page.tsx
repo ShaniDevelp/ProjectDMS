@@ -67,7 +67,6 @@ export default async function LedgerPage({ searchParams }: PageProps<"/reports/l
     <>
       <PageHeader
         title="Stock Ledger"
-        subtitle="Every time stock went in or out, and why. Pick an item to follow its full history."
         actions={
           <Link className="btn" href="/reports/stock">
             Stock balance <ArrowRightIcon />
@@ -121,7 +120,7 @@ export default async function LedgerPage({ searchParams }: PageProps<"/reports/l
             hint={`${fmtMoney(n(balance.value))} · ${itemOpt?.name ?? ""}`}
           />
         ) : (
-          <Summary label="Net change" value={fmtMoney(sum("in_value") - sum("out_value"))} hint="Value in − value out" />
+          <Summary label="Net change" value={fmtMoney(sum("in_value") - sum("out_value"))} />
         )}
       </KpiGrid>
 

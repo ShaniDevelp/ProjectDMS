@@ -8,6 +8,7 @@ import type { ReactNode } from "react";
 import type { Role } from "@/lib/roles";
 import { cn } from "@/lib/utils";
 import { MyBell } from "./MyBell";
+import { SwitchRole } from "./SwitchRole";
 import { UserMenu } from "./UserMenu";
 import { BayyanMark } from "@/components/BayyanLogo";
 
@@ -28,7 +29,7 @@ export function RoleShell({
   action,
   children,
 }: {
-  user: { name: string; email: string; role: Role };
+  user: { name: string; email: string; role: Role; roles?: Role[] };
   business: string;
   home: string;
   tabs: ShellTab[];
@@ -101,6 +102,7 @@ export function RoleShell({
                 </Link>
               </div>
             )}
+            {user.roles && <SwitchRole role={user.role} roles={user.roles} />}
             <MyBell />
             <UserMenu name={user.name} role={user.role} email={user.email} />
           </div>

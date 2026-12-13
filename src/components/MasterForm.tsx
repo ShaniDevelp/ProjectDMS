@@ -3,8 +3,9 @@
 import { CheckIcon } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Fragment, useState, useTransition } from "react";
-import { saveMasterAction } from "@/app/actions";
+import { Fragment, useEffect, useState, useTransition } from "react";
+import { itemStockOptionsAction, saveMasterAction } from "@/app/actions";
+import { saveRepMasterAction } from "@/app/rep-actions";
 import { Checkbox } from "@/components/ui/checkbox";
 import type { MasterKind } from "@/lib/docs-meta";
 import { toast } from "@/lib/toast";
@@ -18,22 +19,31 @@ type Opt = { id: number; name: string };
 type AreaOpt = { id: number; name: string; parent_id?: number | null };
 type Vals = Record<string, unknown>;
 /** `when`: only shown (and only required) while it returns true. */
-type Base = { k: string; label: string; hint?: string; when?: (v: Vals) => boolean };
+type Base = { k: string; label: string; when?: (v: Vals) => boolean };
 type FieldDef = Base &
   (
-    | { type: "text" | "number"; required?: boolean; placeholder?: string }
+    | { type: "text" | "number" | "date"; required?: boolean; placeholder?: string }
     | { type: "bool" }
     | { type: "suggest"; placeholder: string; suggestions: string[]; required?: boolean }
     | { type: "select"; options: { value: string; label: string }[]; required?: boolean }
     /** One of a few cards (e.g. City / Sub-area, or a role). */
-    | { type: "choice"; options: { value: string; label: string; hint?: string }[]; required?: boolean }
+    | { type: "choice"; options: { value: string; label: string }[]; required?: boolean }
+    /** Like `choice`, but several can be on (employee roles). Saves a list. */
+    | { type: "roles"; options: { value: string; label: string }[]; required?: boolean }
     /** City first, then (if it has any) one of its sub-areas. Saves one territory id. */
     | { type: "area" }
     /** Several areas (cities and sub-areas). Saves a list of territory ids. */
     | { type: "areas" }
   );
 
-const WIDE: FieldDef["type"][] = ["bool", "suggest", "choice", "area", "areas"];
+const WIDE: FieldDef["type"][] = ["bool", "suggest", "choice", "roles", "area", "areas"];
+
+/** Administrator stands alone; salesperson and delivery can be combined. */
+function toggleRole(list: string[], r: string): string[] {
+  if (r === "admin") return list.includes("admin") ? [] : ["admin"];
+  const rest = list.filter((x) => x !== "admin");
+  return rest.includes(r) ? rest.filter((x) => x !== r) : [...rest, r];
+}
 const isEmpty = (x: unknown) => (Array.isArray(x) ? x.length === 0 : !String(x ?? "").trim());
 
 /** Common customer types, offered as suggestions. Users can type any other type. */
@@ -51,35 +61,69 @@ export const CUSTOMER_TYPE_SUGGESTIONS = [
   "Institution (school / office)",
 ];
 
+/** Suppliers and warehouses for "Add to stock" on a new item; null = not loaded yet. */
+type StockOpts = { suppliers: Opt[]; warehouses: Opt[] } | null;
+
 function fields(
   kind: MasterKind,
-  o: { territories: AreaOpt[]; customerTypes: string[] },
+  o: { territories: AreaOpt[]; customerTypes: string[]; newItem?: boolean; stock?: StockOpts },
 ): FieldDef[] {
   const cities = o.territories.filter((t) => !t.parent_id);
   switch (kind) {
     case "items":
       return [
-        { k: "code", label: "Code / SKU", type: "text", required: true },
-        { k: "name", label: "Name", type: "text", required: true },
+        { k: "name", label: "Item name", type: "text", required: true, placeholder: "e.g. Ivax 2gm" },
+        { k: "genericName", label: "Generic name", type: "text", placeholder: "e.g. Ceftriaxone" },
         {
           k: "pcsPerCarton",
           label: "Pieces per carton",
           type: "number",
-          hint: "1 if sold only by piece",
         },
         { k: "buyRate", label: "Buying rate / piece", type: "number" },
-        { k: "sellRate", label: "Selling rate / piece", type: "number" },
+        { k: "sellRate", label: "Trade price (T.P) / piece", type: "number" },
+        { k: "salesTaxPct", label: "Sale tax %", type: "number" },
         {
           k: "reorderLevel",
           label: "Reorder level (pcs)",
           type: "number",
-          hint: "Low-stock alert below this",
         },
         {
           k: "hasBatch",
           label: "Track batch & expiry",
           type: "bool",
-          hint: "Batch no. and expiry are entered when receiving stock (GRN). Sales take the soonest-expiring batch first. See them in Stock report → Batches by expiry.",
+        },
+        {
+          k: "batchNo",
+          label: "Batch No.",
+          type: "text",
+          placeholder: "e.g. A025069",
+          when: (v) => Boolean(v.hasBatch),
+        },
+        { k: "expiryDate", label: "Expiry Date", type: "date", when: (v) => Boolean(v.hasBatch) },
+        { k: "addStock", label: "Add to stock", type: "bool", when: () => Boolean(o.newItem) },
+        { k: "stockQty", label: "Quantity (pcs)", type: "number", required: true, when: (v) => Boolean(o.newItem && v.addStock) },
+        {
+          k: "stockSupplier",
+          label: "Supplier",
+          type: "select",
+          required: true,
+          when: (v) => Boolean(o.newItem && v.addStock),
+          options: [
+            { value: "", label: o.stock ? "Pick a supplier…" : "Loading…" },
+            ...(o.stock?.suppliers ?? []).map((x) => ({ value: String(x.id), label: x.name })),
+            { value: "other", label: "Other" },
+          ],
+        },
+        {
+          k: "stockWarehouse",
+          label: "Warehouse",
+          type: "select",
+          required: true,
+          when: (v) => Boolean(o.newItem && v.addStock && (o.stock?.warehouses.length ?? 0) !== 1),
+          options: [
+            { value: "", label: o.stock ? "Pick a warehouse…" : "Loading…" },
+            ...(o.stock?.warehouses ?? []).map((x) => ({ value: String(x.id), label: x.name })),
+          ],
         },
         { k: "active", label: "Active", type: "bool" },
       ];
@@ -100,7 +144,6 @@ function fields(
             (t, i, all) =>
               all.findIndex((x) => x.toLowerCase() === t.toLowerCase()) === i,
           ),
-          hint: "Pick a suggestion or type your own",
         },
         { k: "ownerName", label: "Owner name", type: "text", required: true },
         {
@@ -108,26 +151,25 @@ function fields(
           label: "Phone",
           type: "text",
           required: true,
-          hint: "e.g. 0300-1234567",
         },
         { k: "address", label: "Address", type: "text", required: true },
+        { k: "licenseNo", label: "Licence no.", type: "text" },
+        { k: "cnic", label: "CNIC", type: "text", placeholder: "e.g. 35202-1234567-1" },
+        { k: "awhPct", label: "AWH tax %", type: "number" },
         {
           k: "territoryId",
           label: "Area",
           type: "area",
-          hint: "Pick the city, then the sub-area if it has any. The salesperson covering that area gets this shop.",
         },
         {
           k: "creditLimit",
           label: "Credit limit (Rs)",
           type: "number",
-          hint: "Empty = no limit, 0 = cash only",
         },
         {
           k: "creditDays",
           label: "Credit days",
           type: "number",
-          hint: "Bill due after this many days",
         },
         { k: "creditOverride", label: "Allow over credit limit", type: "bool" },
         { k: "blocked", label: "Blocked", type: "bool" },
@@ -141,7 +183,6 @@ function fields(
           k: "leadDays",
           label: "Delivery time (days)",
           type: "number",
-          hint: "Days from ordering until goods arrive. Smart reorder uses it.",
         },
       ];
     case "warehouses":
@@ -154,22 +195,21 @@ function fields(
         { k: "name", label: "Name", type: "text", required: true },
         { k: "phone", label: "Phone", type: "text" },
         {
-          k: "role",
+          k: "roles",
           label: "Role",
-          type: "choice",
+          type: "roles",
           required: true,
           options: [
-            { value: "admin", label: "Administrator", hint: "Runs the business, full access" },
-            { value: "salesperson", label: "Salesperson", hint: "Books orders for shops in their areas" },
-            { value: "delivery", label: "Delivery rider", hint: "Delivers orders, collects cash" },
+            { value: "admin", label: "Administrator" },
+            { value: "salesperson", label: "Salesperson" },
+            { value: "delivery", label: "Delivery rider" },
           ],
         },
         {
           k: "territoryIds",
           label: "Areas they cover",
           type: "areas",
-          hint: "Shops in these areas are theirs. Picking a city covers all its sub-areas.",
-          when: (v) => v.role === "salesperson",
+          when: (v) => Array.isArray(v.roles) && v.roles.includes("salesperson"),
         },
         { k: "active", label: "Active", type: "bool" },
       ];
@@ -181,18 +221,17 @@ function fields(
           type: "choice",
           required: true,
           options: [
-            { value: "city", label: "City", hint: "A main city, e.g. Lahore" },
-            { value: "area", label: "Sub-area", hint: "A part of a city, e.g. Gulberg" },
+            { value: "city", label: "Main area" },
+            { value: "area", label: "Sub-area" },
           ],
         },
         {
           k: "parentId",
-          label: "In which city?",
+          label: "In which main area?",
           type: "select",
           required: true,
           when: (v) => v.level === "area",
-          options: [{ value: "", label: cities.length ? "Pick a city…" : "Add a city first" }, ...cities.map((c) => ({ value: String(c.id), label: c.name }))],
-          hint: cities.length ? undefined : "Sub-areas can only be added inside a city. Add the city first.",
+          options: [{ value: "", label: cities.length ? "Pick a main area…" : "Add a main area first" }, ...cities.map((c) => ({ value: String(c.id), label: c.name }))],
         },
         { k: "name", label: "Name", type: "text", required: true, placeholder: "e.g. Lahore", when: (v) => v.level !== "area" },
         { k: "name", label: "Sub-area name", type: "text", required: true, placeholder: "e.g. Gulberg", when: (v) => v.level === "area" },
@@ -210,12 +249,20 @@ const SAVED_LABEL: Record<MasterKind, string> = {
   territories: "Area",
 };
 
+/** Fields a salesperson fills in. Credit terms, costs and tax rates stay with the admin. */
+const REP_FIELDS: Partial<Record<MasterKind, string[]>> = {
+  customers: ["name", "customerType", "ownerName", "phone", "address", "licenseNo", "cnic", "territoryId"],
+  items: ["name", "genericName", "pcsPerCarton", "sellRate", "hasBatch"],
+};
+
 const DEFAULTS: Record<string, unknown> = {
   active: true,
   pcsPerCarton: 1,
   leadDays: 3,
   creditDays: 0,
   level: "city",
+  hasBatch: true,
+  roles: ["salesperson"],
 };
 
 export function MasterForm({
@@ -228,6 +275,7 @@ export function MasterForm({
   onCancel,
   dialog = false,
   returnHref,
+  rep = false,
 }: {
   kind: MasterKind;
   initial: Record<string, unknown> | null;
@@ -244,22 +292,43 @@ export function MasterForm({
   dialog?: boolean;
   /** Where to go after saving (keeps the list's filters). Defaults to the Setup list. */
   returnHref?: string;
+  /** Salesperson adding a shop / item: only the fields they may set, saved through the salesperson action. */
+  rep?: boolean;
 }) {
   const popup = Boolean(onSaved);
   const grid = popup || dialog;
   const router = useRouter();
-  const allDefs = fields(kind, { territories, customerTypes });
+  const newItem = kind === "items" && !editId && !rep;
+  const [stockOpts, setStockOpts] = useState<StockOpts>(null);
+  const allDefs = fields(kind, { territories, customerTypes, newItem, stock: stockOpts }).filter((f) => !rep || (REP_FIELDS[kind] ?? []).includes(f.k));
   const [v, setV] = useState<Vals>(() => {
     const base: Vals = {};
     for (const f of allDefs) {
       const x = initial?.[f.k];
       if (f.type === "areas") base[f.k] = Array.isArray(x) ? x.map(String) : [];
+      else if (f.type === "roles") base[f.k] = Array.isArray(x) && x.length ? x.map(String) : initial?.role ? [String(initial.role)] : DEFAULTS[f.k];
       else base[f.k] = x ?? DEFAULTS[f.k] ?? (f.type === "bool" ? false : "");
     }
     // Editing an area: it is a sub-area when it has a city above it.
     if (kind === "territories" && initial) base.level = initial.parentId ? "area" : "city";
     return base;
   });
+  // "Add to stock" ticked: load suppliers / warehouses once; a single warehouse is picked for the user.
+  const wantStock = newItem && Boolean(v.addStock);
+  useEffect(() => {
+    if (!wantStock || stockOpts) return;
+    let live = true;
+    itemStockOptionsAction()
+      .then((o) => {
+        if (!live) return;
+        setStockOpts(o);
+        if (o.warehouses.length === 1) setV((s) => (s.stockWarehouse ? s : { ...s, stockWarehouse: String(o.warehouses[0].id) }));
+      })
+      .catch(() => live && toast.error("Could not load suppliers"));
+    return () => {
+      live = false;
+    };
+  }, [wantStock, stockOpts]);
   /** Fields showing right now (some depend on others, e.g. sub-area → city). */
   const defs = allDefs.filter((f) => !f.when || f.when(v));
   const [error, setError] = useState<string | null>(null);
@@ -284,7 +353,10 @@ export function MasterForm({
     }
     start(async () => {
       setError(null);
-      const res = await saveMasterAction(kind, v, editId ?? undefined);
+      const res =
+        rep && (kind === "customers" || kind === "items")
+          ? await saveRepMasterAction(kind, v)
+          : await saveMasterAction(kind, v, editId ?? undefined);
       if (!res.ok) {
         toast.error(res.error);
         return setError(res.error);
@@ -337,7 +409,6 @@ export function MasterForm({
                   <Checkbox
                     className="cursor-pointer bg-card"
                     aria-labelledby={`mf-${kind}-${f.k}`}
-                    aria-describedby={f.hint ? `mf-${kind}-${f.k}-hint` : undefined}
                     checked={Boolean(v[f.k])}
                     onCheckedChange={(c) =>
                       setV((s) => ({ ...s, [f.k]: c === true }))
@@ -361,14 +432,6 @@ export function MasterForm({
                       </Link>
                     )}
                 </div>
-                {f.hint && (
-                  <div
-                    id={`mf-${kind}-${f.k}-hint`}
-                    className="mt-1 pl-[26px] text-xs text-muted-foreground"
-                  >
-                    {f.hint}
-                  </div>
-                )}
               </div>
             ) : (
               <>
@@ -376,17 +439,18 @@ export function MasterForm({
                   {f.label}
                   {isRequired(f) && <span className="text-destructive"> *</span>}
                 </label>
-                {f.type === "choice" ? (
-                  <div role="radiogroup" aria-label={f.label} className={`grid gap-2 ${f.options.length === 3 ? "sm:grid-cols-3" : "grid-cols-2"}`}>
+                {f.type === "choice" || f.type === "roles" ? (
+                  <div role={f.type === "roles" ? "group" : "radiogroup"} aria-label={f.label} className={`grid gap-2 ${f.options.length === 3 ? "sm:grid-cols-3" : "grid-cols-2"}`}>
                     {f.options.map((o) => {
-                      const on = String(v[f.k] ?? "") === o.value;
+                      const list = Array.isArray(v[f.k]) ? (v[f.k] as string[]) : [];
+                      const on = f.type === "roles" ? list.includes(o.value) : String(v[f.k] ?? "") === o.value;
                       return (
                         <button
                           key={o.value}
                           type="button"
-                          role="radio"
+                          role={f.type === "roles" ? "checkbox" : "radio"}
                           aria-checked={on}
-                          onClick={() => update(f.k, o.value)}
+                          onClick={() => update(f.k, f.type === "roles" ? toggleRole(list, o.value) : o.value)}
                           className={`rounded-xl border px-3 py-2.5 text-left transition-all duration-150 ${
                             on
                               ? "border-sky-500 bg-sky-50 ring-2 ring-sky-500/20"
@@ -401,7 +465,6 @@ export function MasterForm({
                             </span>
                             {o.label}
                           </div>
-                          {o.hint && <div className="mt-0.5 pl-5.5 text-[11px] leading-snug text-muted-foreground">{o.hint}</div>}
                         </button>
                       );
                     })}
@@ -475,27 +538,21 @@ export function MasterForm({
                     className={`input ${missing.has(f.k) ? "border-red-400 bg-red-50/40" : ""} ${f.type === "number" ? "tabular-nums" : ""}`}
                     aria-invalid={missing.has(f.k) || undefined}
                     inputMode={f.type === "number" ? "decimal" : undefined}
+                    type={f.type === "date" ? "date" : undefined}
                     placeholder={f.placeholder}
                     value={String(v[f.k] ?? "")}
                     onChange={(e) => update(f.k, e.target.value)}
                   />
                 )}
-                {missing.has(f.k) ? (
+                {missing.has(f.k) && (
                   <div className="mt-1 text-xs font-medium text-destructive animate-in fade-in-0 slide-in-from-top-1">
                     {f.label} is required
                   </div>
-                ) : (
-                  "hint" in f &&
-                  f.hint && (
-                    <div className="mt-1 text-xs text-muted-foreground">
-                      {f.hint}
-                    </div>
-                  )
                 )}
               </>
             )}
           </div>
-          {kind === "items" && f.k === "sellRate" && (
+          {kind === "items" && f.k === "sellRate" && !rep && (
             <MarginBox
               buy={Number(v.buyRate) || 0}
               sell={Number(v.sellRate) || 0}
@@ -592,11 +649,7 @@ function MarginBox({
           </div>
         </div>
         <div className="pb-1 text-sm">
-          {pct === null ? (
-            <span className="text-muted-foreground">
-              Enter buying and selling rate to see what you earn.
-            </span>
-          ) : (
+          {pct === null ? null : (
             <>
               <div
                 className={
@@ -617,10 +670,6 @@ function MarginBox({
           )}
         </div>
       </div>
-      <div className="mt-1 text-xs text-muted-foreground">
-        Type a % to fill the selling rate, or change the selling rate to see the
-        %.
-      </div>
     </div>
   );
 }
@@ -629,7 +678,7 @@ function MarginBox({
 function areaOptions(territories: AreaOpt[]) {
   const cities = territories.filter((t) => !t.parent_id).sort((a, b) => a.name.localeCompare(b.name));
   return cities.flatMap((c) => [
-    { value: String(c.id), label: `${c.name} (whole city)` },
+    { value: String(c.id), label: `${c.name} (whole main area)` },
     ...territories
       .filter((t) => t.parent_id === c.id)
       .sort((a, b) => a.name.localeCompare(b.name))
@@ -650,8 +699,8 @@ function AreaPicker({ territories, value, onChange }: { territories: AreaOpt[]; 
   const subs = cityId ? territories.filter((t) => String(t.parent_id) === cityId).sort((a, b) => a.name.localeCompare(b.name)) : [];
   return (
     <div className="grid gap-2 sm:grid-cols-2">
-      <select className="input" aria-label="City" value={cityId} onChange={(e) => onChange(e.target.value)}>
-        <option value="">{cities.length ? "Pick a city…" : "No cities yet"}</option>
+      <select className="input" aria-label="Main area" value={cityId} onChange={(e) => onChange(e.target.value)}>
+        <option value="">{cities.length ? "Pick a main area…" : "No main areas yet"}</option>
         {cities.map((c) => (
           <option key={c.id} value={c.id}>
             {c.name}
@@ -660,7 +709,7 @@ function AreaPicker({ territories, value, onChange }: { territories: AreaOpt[]; 
       </select>
       {subs.length > 0 ? (
         <select className="input duration-200 animate-in fade-in-0 slide-in-from-left-1" aria-label="Sub-area" value={subId} onChange={(e) => onChange(e.target.value || cityId)}>
-          <option value="">Whole city (no sub-area)</option>
+          <option value="">Whole main area (no sub-area)</option>
           {subs.map((t) => (
             <option key={t.id} value={t.id}>
               {t.name}
@@ -669,7 +718,7 @@ function AreaPicker({ territories, value, onChange }: { territories: AreaOpt[]; 
         </select>
       ) : (
         <div className="flex items-center rounded-lg border border-dashed px-3 text-xs text-muted-foreground">
-          {cityId ? "This city has no sub-areas" : "Sub-area: pick a city first"}
+          {cityId ? "This main area has no sub-areas" : "Sub-area: pick a main area first"}
         </div>
       )}
     </div>

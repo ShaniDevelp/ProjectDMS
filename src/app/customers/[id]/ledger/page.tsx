@@ -119,12 +119,12 @@ export default async function CustomerLedgerPage({ params, searchParams }: PageP
         <Summary
           label={advance ? "Advance with us" : "Owes now"}
           value={fmtMoney(advance || cr.balance)}
-          hint={advance ? "Will be used on the next bill" : cr.balance > 0 ? `${bills.length} unpaid bill${bills.length === 1 ? "" : "s"}` : "All clear"}
+          hint={advance ? undefined : cr.balance > 0 ? `${bills.length} unpaid bill${bills.length === 1 ? "" : "s"}` : "All clear"}
           tone={advance ? "green" : cr.balance > 0 ? (cr.overdueCount ? "red" : "amber") : "green"}
         />
-        <Summary label="Total billed" value={fmtMoney(billed)} hint="All invoices, ever" />
-        <Summary label="Total paid" value={fmtMoney(paid)} hint="All payments received" tone="green" />
-        <Summary label="Returns" value={fmtMoney(returned)} hint="Goods sent back (credited)" />
+        <Summary label="Total billed" value={fmtMoney(billed)} />
+        <Summary label="Total paid" value={fmtMoney(paid)} tone="green" />
+        <Summary label="Returns" value={fmtMoney(returned)} />
       </div>
 
       <div className="mb-4 grid gap-4 lg:grid-cols-[1fr_1.4fr]">

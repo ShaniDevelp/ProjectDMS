@@ -2,7 +2,8 @@ import "server-only";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { authDb } from "@/db";
-import { distributors, userTokens, users, type UserRole } from "@/db/schema";
+import { distributors, USER_ROLES, userTokens, users, type UserRole } from "@/db/schema";
+import { normRoles } from "@/lib/roles";
 import { DomainError } from "../util";
 import { hashPassword, verifyDummy, verifyPassword } from "./password";
 import { allow } from "./rate-limit";
@@ -50,7 +51,26 @@ export async function signUp(input: unknown, ctx: Ctx) {
   }
 }
 
-export const loginInput = z.object({ email: emailSchema, password: z.string().min(1, "Password is required").max(128) });
+export const loginInput = z.object({
+  email: emailSchema,
+  password: z.string().min(1, "Password is required").max(128),
+  /** Which role to sign in as, for a login that has more than one. */
+  role: z.enum(USER_ROLES).optional(),
+});
+
+/** All roles a user row may use. */
+export const rolesOf = (u: { role: UserRole; roles?: UserRole[] | null }): UserRole[] => normRoles(u.roles?.length ? u.roles : [u.role]);
+
+/**
+ * The role to start a session with. A login with one role just gets it; with several, `wanted` must be one of them,
+ * otherwise `choose` lists them so the sign-in page can ask.
+ */
+export function loginRole(u: { role: UserRole; roles?: UserRole[] | null }, wanted?: string | null): { role: UserRole } | { choose: UserRole[] } {
+  const roles = rolesOf(u);
+  if (roles.length === 1) return { role: roles[0] };
+  if (wanted && (roles as string[]).includes(wanted)) return { role: wanted as UserRole };
+  return { choose: roles };
+}
 
 /** Verify credentials. Throws a generic error for any failure so emails can't be probed. */
 export async function login(input: unknown, ctx: Ctx) {

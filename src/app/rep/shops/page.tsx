@@ -18,12 +18,18 @@ export default async function RepShopsPage() {
 
   return (
     <>
-      <PageHeader title="My shops" subtitle={shops.length ? `${shops.length} shops · they owe ${fmtMoney(owed)}` : undefined} />
+      <PageHeader
+        title="My shops"
+        subtitle={shops.length ? `${shops.length} shops · they owe ${fmtMoney(owed)}` : undefined}
+        actions={
+          <Link className="btn-primary" href="/rep/shops/new">
+            <PlusIcon /> Add shop
+          </Link>
+        }
+      />
       {shops.length === 0 ? (
         <div className="rounded-xl border bg-card shadow-xs">
-          <EmptyState icon={StoreIcon} title="No shops are assigned to you yet.">
-            Your administrator can assign them.
-          </EmptyState>
+          <EmptyState icon={StoreIcon} title="No shops yet." />
         </div>
       ) : (
         <ul className="grid gap-3 md:grid-cols-2">

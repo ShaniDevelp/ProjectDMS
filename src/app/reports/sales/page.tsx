@@ -139,8 +139,8 @@ export default async function SalesReport({ searchParams }: PageProps<"/reports/
 
       <KpiGrid>
         <Summary label="Sales" value={fmtMoney(sales)} hint={returns ? `${fmtMoney(returns)} returned` : `${live.length} bills`} />
-        <Summary label="Collected" value={fmtMoney(collected)} hint="Paid against these bills" tone={collected > 0 ? "green" : undefined} />
-        <Summary label="Still due" value={fmtMoney(due)} hint="Shops owe on these bills" tone={due > 0 ? "amber" : undefined} href={href({ show: "due", page: null })} active={status === "due"} />
+        <Summary label="Collected" value={fmtMoney(collected)} tone={collected > 0 ? "green" : undefined} />
+        <Summary label="Still due" value={fmtMoney(due)} tone={due > 0 ? "amber" : undefined} href={href({ show: "due", page: null })} active={status === "due"} />
         <Summary label="Profit" value={fmtMoney(profit)} hint={sales ? `${((profit / sales) * 100).toFixed(1)}% of sales` : "—"} tone={profit < 0 ? "red" : undefined} />
       </KpiGrid>
 

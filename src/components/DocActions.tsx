@@ -125,6 +125,7 @@ export function DocActions({
   next,
   printable,
   assign,
+  extra,
 }: {
   kind: DocKind;
   id: number;
@@ -134,6 +135,8 @@ export function DocActions({
   next: NextStep[];
   printable?: boolean;
   assign?: React.ReactNode;
+  /** Extra buttons shown in any status (e.g. edit the invoice header & footer). */
+  extra?: React.ReactNode;
 }) {
   const { ask, run, pending, dialog } = useDocCommand(kind, id, no);
   const canClose = kind === "purchase_order" || kind === "sales_order";
@@ -165,11 +168,12 @@ export function DocActions({
           {closed ? "Reopen" : "Close (stop delivery)"}
         </button>
       )}
+      {extra}
       {status === "submitted" && printable && kind === "sales_invoice" && <PrintInvoicesButton ids={[id]} />}
       {status === "submitted" && printable && kind !== "sales_invoice" && (
         <button className="btn" onClick={() => window.print()}>
           <PrinterIcon />
-          Print
+          {kind === "grn" ? "Print Purchase Receipt" : "Print"}
         </button>
       )}
       {status === "submitted" && (

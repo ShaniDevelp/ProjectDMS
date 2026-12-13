@@ -164,12 +164,14 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
   const party = one(sp.party);
   const rep = hasRep ? one(sp.rep) : "";
   const delivery = isInvoices && one(sp.delivery) in INVOICE_DELIVERY ? one(sp.delivery) : "";
+  /** Sales orders: only those whose location looks wrong. */
+  const locFlagged = kind === "sales_order" && one(sp.loc) === "flagged";
   // Opening the list shows today. A link that already filters (e.g. ?status=Draft or ?party=7) shows all time.
-  const deepLink = Boolean(status || q || party || rep || delivery);
+  const deepLink = Boolean(status || q || party || rep || delivery || locFlagged);
   const range = resolvePeriod(sp, today(), true, deepLink ? "all" : "today");
   const { from, to } = range;
   const sort = one(sp.sort) in SORTS ? one(sp.sort) : "new";
-  const cur = { status, q, party, rep, delivery, ...periodParams(range), sort: sort === "new" ? "" : sort };
+  const cur = { status, q, party, rep, delivery, loc: locFlagged ? "flagged" : "", ...periodParams(range), sort: sort === "new" ? "" : sort };
   const href = (patch: Record<string, string | number | null>) => withParams(docHref(kind), cur, patch);
 
   const needle = q.toLowerCase();
@@ -180,6 +182,7 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
       (!party || inCsv(party, String(r.partyId))) &&
       repMatches(rep, r.repId) &&
       (!delivery || (r.status === "submitted" && r.delivery?.state === delivery)) &&
+      (!locFlagged || !!r.locFlag) &&
       (!from || r.date >= from) &&
       (!to || r.date <= to),
   );
@@ -226,7 +229,6 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
     <>
       <PageHeader
         title={meta.plural}
-        subtitle={meta.blurb}
         actions={
           FROM_SOURCE[kind] ? null : (
             <Link href={`${docHref(kind)}/new`} className="btn-primary">
@@ -322,7 +324,6 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
             <Summary
               label="Not delivered yet"
               value={String(notDelivered)}
-              hint={notDelivered ? "Assign them to a delivery man" : "All invoices are delivered"}
               tone={notDelivered ? "amber" : undefined}
               href={href({ delivery: delivery === "not_delivered" ? null : "not_delivered", status: null })}
               active={delivery === "not_delivered"}
@@ -331,8 +332,7 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
           {drafts > 0 && (
             <Summary
               label="Drafts (not submitted)"
-              value={String(drafts)}
-              hint="No effect until submitted"
+              value={String(drafts)}
               href={href({ status: status === "Draft" ? null : "Draft" })}
               active={status === "Draft"}
             />
@@ -351,6 +351,9 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
               {[...tabs].map(([label, t]) => (
                 <TabLink key={label} href={href({ status: label })} active={status === label} label={label} count={t.count} />
               ))}
+              {kind === "sales_order" && (locFlagged || all.some((r) => r.locFlag)) && (
+                <TabLink href={href({ loc: locFlagged ? null : "flagged", page: null })} active={locFlagged} label="⚠ Location flagged" count={all.filter((r) => r.locFlag).length} />
+              )}
               <span className="ml-auto text-xs text-muted-foreground">
                 {rows.length ? `Showing ${(pg.page - 1) * pg.size + 1}–${Math.min(pg.page * pg.size, rows.length)} of ${rows.length}` : "Nothing to show"}
               </span>
@@ -360,9 +363,7 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
 
         {all.length === 0 ? (
           <EmptyState icon={FileTextIcon} title={`No ${meta.plural.toLowerCase()} yet.`}>
-            {FROM_SOURCE[kind] ? (
-              FROM_SOURCE[kind]
-            ) : (
+            {FROM_SOURCE[kind] ? null : (
               <Link href={`${docHref(kind)}/new`} className="btn-primary mt-2">
                 <PlusIcon /> New {meta.title}
               </Link>
@@ -456,6 +457,11 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
                       {extraLabel && (
                         <td className="text-muted-foreground capitalize">
                           {r.extra ?? ""}
+                          {r.locFlag ? (
+                            <div className="text-xs font-medium normal-case text-red-700" title={r.locFlag}>⚠ Location flagged</div>
+                          ) : r.locType === "manual" ? (
+                            <div className="text-xs normal-case">Manual location</div>
+                          ) : null}
                           {isReceipts && r.receiptRef && <div className="text-xs normal-case">Ref: {r.receiptRef}</div>}
                         </td>
                       )}

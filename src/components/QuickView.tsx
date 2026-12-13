@@ -90,9 +90,7 @@ export function QuickViewButton({ kind, id, files }: { kind: DocKind; id: number
               </button>
               <FileLinks file={preview} />
             </span>
-          ) : (
-            meta.blurb
-          )
+          ) : undefined
         }
       >
         {error ? (

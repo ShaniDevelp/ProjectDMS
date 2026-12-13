@@ -11,8 +11,7 @@ export default async function SignUpPage() {
   if (await getCurrentUser()) redirect("/");
   return (
     <AuthCard
-      title="Create your distributor account"
-      subtitle="Set up your business. You will be its administrator."
+      title="Create your distributor account"
       footer={
         <>
           Already have a login?{" "}

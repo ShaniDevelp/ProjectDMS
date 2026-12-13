@@ -133,8 +133,7 @@ export async function CustomersSetup({ sp }: { sp: SP }) {
   return (
     <>
       <PageHeader
-        title="Customers"
-        subtitle="Shops you sell to. Search, filter, and open any shop's credit ledger."
+        title="Customers"
         actions={
           <DialogLink className="btn-primary" href={href({ new: 1, page: page > 1 ? page : null })}>
             <PlusIcon className="size-4" />
@@ -145,7 +144,7 @@ export async function CustomersSetup({ sp }: { sp: SP }) {
 
       {/* ───── Summary cards (click = filter) ───── */}
       <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-        <Summary label="Customers" value={base.length.toLocaleString("en-PK")} hint={anyFilter && base.length !== rows.length ? `of ${rows.length} in total` : "All shops"} href={href({ show: null })} active={!show} />
+        <Summary label="Customers" value={base.length.toLocaleString("en-PK")} hint={anyFilter && base.length !== rows.length ? `of ${rows.length} in total` : undefined} href={href({ show: null })} active={!show} />
         <Summary
           label="Owe you money"
           value={fmtMoney(totalOwed)}
@@ -164,15 +163,13 @@ export async function CustomersSetup({ sp }: { sp: SP }) {
         <Summary
           label="Over credit limit"
           value={over.length}
-          hint={over.length ? "New credit sales are stopped" : "All within limit"}
           tone={over.length ? "amber" : undefined}
           href={href({ show: show === "over" ? null : "over" })}
           active={show === "over"}
         />
         <Summary
           label="Blocked"
-          value={blocked.length}
-          hint="Can't buy until unblocked"
+          value={blocked.length}
           tone={blocked.length ? "red" : undefined}
           href={href({ show: show === "blocked" ? null : "blocked" })}
           active={show === "blocked"}
@@ -200,7 +197,7 @@ export async function CustomersSetup({ sp }: { sp: SP }) {
                 .flatMap((c) => [c, ...opts.territories.filter((t) => t.parent_id === c.id)])
                 .map((t) => (
                   <option key={t.id} value={t.id}>
-                    {t.parent_id ? `\u00a0\u00a0\u00a0${t.name}` : `${t.name} (whole city)`}
+                    {t.parent_id ? `\u00a0\u00a0\u00a0${t.name}` : `${t.name} (whole main area)`}
                   </option>
                 ))}
               <option value="none">— No area —</option>
@@ -365,7 +362,6 @@ export async function CustomersSetup({ sp }: { sp: SP }) {
       <MasterDialogHost
         rows={rows.map(toForm)}
         singular="customer"
-        editSubtitle="Change the shop's details or credit terms."
         kind="customers"
         territories={opts.territories}
         salespersons={opts.salespersons}

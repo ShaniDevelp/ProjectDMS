@@ -16,7 +16,7 @@ type Row = Record<string, unknown>;
 export function MasterDialogHost({
   rows,
   singular,
-  editSubtitle = "Change the details and save.",
+  editSubtitle,
   ...form
 }: {
   rows: Row[];
@@ -43,7 +43,7 @@ export function MasterDialogHost({
     <Modal
       open
       title={editing ? `Edit ${String(editing.name ?? "")}` : `Add ${singular}`}
-      subtitle={editing ? editSubtitle : "Fields marked * are required."}
+      subtitle={editing ? editSubtitle : undefined}
       onClose={close}
     >
       <MasterForm

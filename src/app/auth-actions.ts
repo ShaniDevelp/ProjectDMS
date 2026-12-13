@@ -3,10 +3,14 @@
 import { ZodError } from "zod";
 import { authorize, AuthError, clientIp, userAgent } from "@/server/auth/dal";
 import { endSession, startSession } from "@/server/auth/cookie";
-import { changePassword, consumeToken, login, peekToken, signUp } from "@/server/auth/service";
+import { changePassword, consumeToken, login, loginRole, peekToken, signUp } from "@/server/auth/service";
+import { setSessionRole } from "@/server/auth/session";
+import { roleHome, type Role } from "@/lib/roles";
 import { DomainError } from "@/server/util";
 
 export type AuthResult = { ok: true } | { ok: false; error: string };
+/** `choose`: right password, but the login has several roles; ask which one and send again with `role`. */
+export type LoginResult = { ok: true; home: string } | { ok: false; error: string } | { ok: false; error?: undefined; choose: Role[] };
 
 function fail(e: unknown): AuthResult {
   if (e instanceof DomainError || e instanceof AuthError) return { ok: false, error: e.message };
@@ -28,14 +32,28 @@ export async function signUpAction(input: unknown): Promise<AuthResult> {
   }
 }
 
-export async function loginAction(input: unknown): Promise<AuthResult> {
+export async function loginAction(input: unknown): Promise<LoginResult> {
   try {
     const c = await ctx();
     const user = await login(input, c);
-    await startSession(user.id, c.userAgent);
-    return { ok: true };
+    const pick = loginRole(user, (input as { role?: string } | null)?.role);
+    if ("choose" in pick) return { ok: false, choose: pick.choose };
+    await startSession(user.id, c.userAgent, pick.role);
+    return { ok: true, home: roleHome(pick.role) };
   } catch (e) {
-    return fail(e);
+    return fail(e) as LoginResult;
+  }
+}
+
+/** Switch this session to another of the user's roles. */
+export async function switchRoleAction(role: string): Promise<LoginResult> {
+  try {
+    const me = await authorize("admin", "salesperson", "delivery");
+    if (!(me.roles as string[]).includes(role)) return { ok: false, error: "You don't have that role" };
+    await setSessionRole(me.sessionId, role as Role);
+    return { ok: true, home: roleHome(role as Role) };
+  } catch (e) {
+    return fail(e) as LoginResult;
   }
 }
 

@@ -55,7 +55,7 @@ export async function deliveryMen(distributorId: number) {
   return authDb
     .select({ id: users.id, name: users.name })
     .from(users)
-    .where(and(eq(users.distributorId, distributorId), eq(users.role, "delivery"), eq(users.status, "active")))
+    .where(and(eq(users.distributorId, distributorId), sql`'delivery' = ANY(${users.roles})`, eq(users.status, "active")))
     .orderBy(users.name);
 }
 
@@ -273,7 +273,7 @@ export async function assignDeliveries(actor: SessionUser, input: unknown) {
   const [man] = await authDb
     .select({ id: users.id, name: users.name })
     .from(users)
-    .where(and(eq(users.id, v.userId), eq(users.distributorId, actor.distributorId), eq(users.role, "delivery"), eq(users.status, "active")));
+    .where(and(eq(users.id, v.userId), eq(users.distributorId, actor.distributorId), sql`'delivery' = ANY(${users.roles})`, eq(users.status, "active")));
   if (!man) throw new DomainError("Choose a delivery man");
   const soIds = [...new Set(v.soIds)].sort((a, b) => a - b);
   const invIds = [...new Set(v.invoiceIds)].sort((a, b) => a - b);

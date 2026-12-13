@@ -11,7 +11,10 @@ export type SessionUser = {
   id: number;
   name: string;
   email: string;
+  /** The role in use now: picked at sign-in or by switching. */
   role: UserRole;
+  /** Every role this login may switch between. */
+  roles: UserRole[];
   distributorId: number;
   distributorName: string;
   /** Row of the salespersons master this login is tied to (salesperson role). */
@@ -20,10 +23,10 @@ export type SessionUser = {
 };
 
 /** Create a session row for the user and return the raw cookie token (never stored). */
-export async function createSession(userId: number, userAgent?: string | null): Promise<{ token: string; expiresAt: Date }> {
+export async function createSession(userId: number, userAgent?: string | null, role?: UserRole | null): Promise<{ token: string; expiresAt: Date }> {
   const { token, hash } = newToken();
   const expiresAt = new Date(Date.now() + SESSION_DAYS * 86_400_000);
-  await authDb.insert(sessions).values({ userId, tokenHash: hash, expiresAt, userAgent: userAgent?.slice(0, 300) ?? null });
+  await authDb.insert(sessions).values({ userId, role: role ?? null, tokenHash: hash, expiresAt, userAgent: userAgent?.slice(0, 300) ?? null });
   // Opportunistic cleanup of this user's dead sessions.
   await authDb.delete(sessions).where(and(eq(sessions.userId, userId), lt(sessions.expiresAt, new Date())));
   return { token, expiresAt };
@@ -37,7 +40,9 @@ export async function findSessionUser(token: string): Promise<SessionUser | null
       id: users.id,
       name: users.name,
       email: users.email,
-      role: users.role,
+      mainRole: users.role,
+      roles: users.roles,
+      sessionRole: sessions.role,
       distributorId: users.distributorId,
       distributorName: distributors.name,
       salespersonId: users.salespersonId,
@@ -47,7 +52,17 @@ export async function findSessionUser(token: string): Promise<SessionUser | null
     .innerJoin(users, eq(users.id, sessions.userId))
     .innerJoin(distributors, eq(distributors.id, users.distributorId))
     .where(and(eq(sessions.tokenHash, hashToken(token)), gt(sessions.expiresAt, new Date()), eq(users.status, "active"), eq(distributors.active, true)));
-  return row ?? null;
+  if (!row) return null;
+  const { mainRole, sessionRole, roles: list, ...rest } = row;
+  const roles = list?.length ? list : [mainRole];
+  // A role taken away since sign-in falls back to the main one.
+  const role = sessionRole && roles.includes(sessionRole) ? sessionRole : roles.includes(mainRole) ? mainRole : roles[0];
+  return { ...rest, role, roles };
+}
+
+/** Use another of the user's roles in this session. */
+export async function setSessionRole(sessionId: number, role: UserRole) {
+  await authDb.update(sessions).set({ role }).where(eq(sessions.id, sessionId));
 }
 
 export async function destroySession(token: string) {

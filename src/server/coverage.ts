@@ -16,11 +16,11 @@ export function coversShop(sp: number | SQL, c: string = "c"): SQL {
 
 /** SQL value: names of the salespeople covering shop `c` ("Ali, Usman"), or null. */
 export function shopRepsSql(c: string = "c"): SQL {
-  return sql`(SELECT string_agg(s2.name, ', ' ORDER BY s2.name) FROM salespersons s2 WHERE s2.role = 'salesperson' AND ${coversShop(sql`s2.id`, c)})`;
+  return sql`(SELECT string_agg(s2.name, ', ' ORDER BY s2.name) FROM salespersons s2 WHERE 'salesperson' = ANY(s2.roles) AND ${coversShop(sql`s2.id`, c)})`;
 }
 
 /** SQL value: the one active salesperson covering shop `c` (null when none or several), used to pre-fill orders. */
 export function shopRepIdSql(c: string = "c"): SQL {
   return sql`(SELECT CASE WHEN count(*) = 1 THEN min(s2.id) END FROM salespersons s2
-    WHERE s2.active AND s2.role = 'salesperson' AND ${coversShop(sql`s2.id`, c)})`;
+    WHERE s2.active AND 'salesperson' = ANY(s2.roles) AND ${coversShop(sql`s2.id`, c)})`;
 }

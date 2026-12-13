@@ -2,6 +2,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db, type Tx } from "@/db";
 import {
+  batches,
   customers,
   invoiceLineAllocations,
   invoiceLines,
@@ -19,8 +20,9 @@ import { deleteDraft } from "./drafts";
 import { autoAllocate, checkAllocations, openDocs } from "./allocation";
 import { nextNo, SERIES } from "./numbering";
 import { outstanding, partyBalance, postParty, reverseParty } from "./party";
-import { allocateFefo, move, reverseStock } from "./stock";
+import { allocateFefo, assertBatchUsable, move, reverseStock } from "./stock";
 import { addDays, assert, DomainError, m, r, round2, today, toNum } from "./util";
+import { priceLine } from "@/lib/pricing";
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Date must be YYYY-MM-DD");
 const money = z.coerce.number().min(0);
@@ -30,6 +32,80 @@ const optId = z.coerce
   .optional()
   .nullable()
   .transform((v) => (v ? v : null));
+const pctIn = z.coerce.number().min(0, "Percent can’t be negative").max(100, "Percent can’t be more than 100");
+
+/**
+ * Pricing fields of a sales line. `tp` is the trade price per piece; when it is left out, `rate` is used as the
+ * trade price (older callers), or the sales order line's own pricing (invoices made from an order).
+ * Sale tax % defaults to the item's, AWH % to the customer's.
+ */
+const salesLineFields = {
+  itemId: z.coerce.number().int().positive(),
+  /** Empty = soonest expiry first. */
+  batchId: optId,
+  rate: money.optional(),
+  tp: money.optional(),
+  discPct: pctIn.optional(),
+  taxPct: pctIn.optional(),
+  awhPct: pctIn.optional(),
+  bonusQty: z.coerce.number().int("Bonus must be whole pieces").min(0, "Bonus can’t be negative").optional(),
+};
+
+type PricedLine = {
+  itemId: number;
+  batchId: number | null;
+  qty: number;
+  bonusQty: number;
+  tp: number;
+  discPct: number;
+  taxPct: number;
+  awhPct: number;
+  rate: number;
+  amount: number;
+};
+
+/** Fill in defaults (item sale tax, customer AWH, order line pricing) and work out each line's money. */
+async function priceSalesLines<
+  L extends { itemId: number; batchId: number | null; qty: number; rate?: number; tp?: number; discPct?: number; taxPct?: number; awhPct?: number; bonusQty?: number },
+>(tx: Tx, customerAwhPct: number, lines: L[], fromOrder: (l: L) => (typeof soLines.$inferSelect & { bonusLeft: number }) | undefined): Promise<(L & PricedLine)[]> {
+  const ids = [...new Set(lines.map((l) => l.itemId))];
+  const taxOf = new Map(
+    ids.length ? (await tx.select({ id: items.id, t: items.salesTaxPct }).from(items).where(inArray(items.id, ids))).map((x) => [x.id, toNum(x.t)]) : [],
+  );
+  return lines.map((l) => {
+    const sl = fromOrder(l);
+    const useOrder = sl && l.tp === undefined;
+    const tp = useOrder ? toNum(sl.tp) : (l.tp ?? l.rate);
+    assert(tp !== undefined, "Enter the trade price (T.P) on every line");
+    const discPct = useOrder ? toNum(sl.discPct) : (l.discPct ?? 0);
+    const taxPct = useOrder ? toNum(sl.taxPct) : (l.taxPct ?? taxOf.get(l.itemId) ?? 0);
+    const awhPct = useOrder ? toNum(sl.awhPct) : (l.awhPct ?? customerAwhPct);
+    // Bonus from an order: all that is left when this invoice completes the line, else a fair share of it.
+    const bonusQty =
+      l.bonusQty ??
+      (sl
+        ? sl.invoicedQty + l.qty >= sl.qty
+          ? sl.bonusLeft
+          : Math.min(sl.bonusLeft, Math.floor((sl.bonusQty * l.qty) / Math.max(1, sl.qty)))
+        : 0);
+    const p = priceLine({ qty: l.qty, tp, discPct, taxPct, awhPct, bonus: bonusQty });
+    return { ...l, tp, discPct, taxPct, awhPct, bonusQty, rate: p.rate, amount: p.amount };
+  });
+}
+
+/** Line pricing columns for an insert. */
+const pricingCols = (l: PricedLine) => ({
+  itemId: l.itemId,
+  batchId: l.batchId,
+  qty: l.qty,
+  bonusQty: l.bonusQty,
+  tp: r(l.tp),
+  discPct: l.discPct.toFixed(2),
+  taxPct: l.taxPct.toFixed(2),
+  awhPct: l.awhPct.toFixed(2),
+  rate: r(l.rate),
+  amount: m(l.amount),
+});
 
 // ───────────────────────── Credit control ─────────────────────────
 
@@ -98,20 +174,32 @@ export const soInput = z.object({
   lines: z
     .array(
       z.object({
-        itemId: z.coerce.number().int().positive(),
+        ...salesLineFields,
         qty: z.coerce.number().int("Qty must be whole pieces").positive("Qty must be more than 0"),
-        rate: money,
       }),
     )
     .min(1, "Add at least one item"),
 });
+
+/** A picked batch must be one of that item's batches. */
+async function checkLineBatches(tx: Tx, lines: { itemId: number; batchId: number | null }[]) {
+  const ids = [...new Set(lines.map((l) => l.batchId).filter((x): x is number => !!x))];
+  if (!ids.length) return;
+  const rows = await tx.select({ id: batches.id, itemId: batches.itemId }).from(batches).where(inArray(batches.id, ids));
+  for (const l of lines) {
+    if (!l.batchId) continue;
+    const b = rows.find((x) => x.id === l.batchId);
+    assert(b && b.itemId === l.itemId, "The picked batch does not belong to this item");
+  }
+}
 
 export async function createSalesOrder(input: unknown) {
   const v = soInput.parse(input);
   return db.transaction(async (tx) => {
     const [c] = await tx.select().from(customers).where(eq(customers.id, v.customerId));
     assert(c, "Customer not found");
-    const lines = v.lines.map((l) => ({ ...l, amount: round2(l.qty * l.rate) }));
+    await checkLineBatches(tx, v.lines);
+    const lines = await priceSalesLines(tx, toNum(c.awhPct), v.lines, () => undefined);
     const total = round2(lines.reduce((s, l) => s + l.amount, 0));
     const [so] = await tx
       .insert(salesOrders)
@@ -125,7 +213,9 @@ export async function createSalesOrder(input: unknown) {
         total: m(total),
       })
       .returning();
-    await tx.insert(soLines).values(lines.map((l) => ({ soId: so.id, itemId: l.itemId, qty: l.qty, rate: r(l.rate), amount: m(l.amount) })));
+    await tx
+      .insert(soLines)
+      .values(lines.map((l) => ({ soId: so.id, ...pricingCols(l) })));
     return so;
   });
 }
@@ -157,7 +247,8 @@ export async function billSalesOrder(id: number): Promise<{ invoice?: { id: numb
       salespersonId: so.salespersonId ?? undefined,
       warehouseId: so.warehouseId,
       date: today(),
-      lines: lines.map((l) => ({ soLineId: l.id, itemId: l.itemId, qty: l.qty - l.invoicedQty, rate: toNum(l.rate) })),
+      // Pricing and bonus come from the order lines.
+      lines: lines.map((l) => ({ soLineId: l.id, itemId: l.itemId, batchId: l.batchId, qty: l.qty - l.invoicedQty })),
     });
     draftId = inv.id;
     await submitSalesInvoice(inv.id);
@@ -233,9 +324,8 @@ export const invoiceInput = z.object({
     .array(
       z.object({
         soLineId: optId,
-        itemId: z.coerce.number().int().positive(),
+        ...salesLineFields,
         qty: z.coerce.number().int("Qty must be whole pieces").min(0),
-        rate: money,
       }),
     )
     .min(1, "Add at least one item"),
@@ -248,18 +338,29 @@ export async function createSalesInvoice(input: unknown) {
     assert(c, "Customer not found");
     const lines = v.lines.filter((l) => l.qty > 0);
     assert(lines.length > 0, "Enter a qty on at least one line");
+    await checkLineBatches(tx, lines);
+    let sls: (typeof soLines.$inferSelect & { bonusLeft: number })[] = [];
     if (v.soId) {
       const so = await lockSo(tx, v.soId);
       assert(so.status === "submitted" && !so.closed, `${so.no} is not open for invoicing`);
       assert(so.customerId === v.customerId, `${so.no} belongs to another customer`);
-      const sls = await tx.select().from(soLines).where(eq(soLines.soId, v.soId));
+      const given = await tx
+        .select({ id: invoiceLines.soLineId, b: sql<number>`coalesce(sum(${invoiceLines.bonusQty}), 0)::int` })
+        .from(invoiceLines)
+        .innerJoin(salesInvoices, eq(salesInvoices.id, invoiceLines.invoiceId))
+        .where(and(eq(salesInvoices.soId, v.soId), eq(salesInvoices.status, "submitted")))
+        .groupBy(invoiceLines.soLineId);
+      sls = (await tx.select().from(soLines).where(eq(soLines.soId, v.soId))).map((s) => ({
+        ...s,
+        bonusLeft: Math.max(0, s.bonusQty - (given.find((g) => g.id === s.id)?.b ?? 0)),
+      }));
       for (const l of lines) {
         if (!l.soLineId) continue;
         const sl = sls.find((s) => s.id === l.soLineId);
         assert(sl && sl.itemId === l.itemId, "Invoice line does not match the sales order");
       }
     }
-    const rows = lines.map((l) => ({ ...l, amount: round2(l.qty * l.rate) }));
+    const rows = await priceSalesLines(tx, toNum(c.awhPct), lines, (l) => (l.soLineId ? sls.find((s) => s.id === l.soLineId) : undefined));
     const total = round2(rows.reduce((s, l) => s + l.amount, 0));
     const paidNow = round2(v.paidNow);
     assert(paidNow <= total, `Paid now (Rs ${fmt(paidNow)}) can’t be more than the bill total (Rs ${fmt(total)})`);
@@ -281,7 +382,7 @@ export async function createSalesInvoice(input: unknown) {
       })
       .returning();
     await tx.insert(invoiceLines).values(
-      rows.map((l) => ({ invoiceId: inv.id, soLineId: l.soLineId ?? null, itemId: l.itemId, qty: l.qty, rate: r(l.rate), amount: m(l.amount) })),
+      rows.map((l) => ({ invoiceId: inv.id, soLineId: l.soLineId ?? null, ...pricingCols(l) })),
     );
     return inv;
   });
@@ -310,9 +411,15 @@ export async function submitSalesInvoice(id: number) {
 
     let cost = 0;
     for (const { line, hasBatch } of lines) {
-      const picks = hasBatch
-        ? await allocateFefo(tx, { itemId: line.itemId, warehouseId: inv.warehouseId, qty: line.qty, onDate: inv.date })
-        : [{ batchId: null as number | null, qty: line.qty }];
+      // A picked batch is used as is (move() stops it going below zero); otherwise soonest expiry first.
+      // Bonus pieces leave stock with the paid qty.
+      const out = line.qty + line.bonusQty;
+      if (hasBatch && line.batchId) await assertBatchUsable(tx, line.batchId, inv.date);
+      const picks = !hasBatch
+        ? [{ batchId: null as number | null, qty: out }]
+        : line.batchId
+          ? [{ batchId: line.batchId as number | null, qty: out }]
+          : await allocateFefo(tx, { itemId: line.itemId, warehouseId: inv.warehouseId, qty: out, onDate: inv.date });
       for (const p of picks) {
         const posted = await move(tx, {
           itemId: line.itemId,

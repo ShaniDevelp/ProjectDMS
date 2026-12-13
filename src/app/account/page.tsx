@@ -1,22 +1,25 @@
 import type { Metadata } from "next";
+import { BusinessForm } from "@/components/BusinessForm";
 import { ChangePasswordForm } from "@/components/ChangePasswordForm";
 import { Card, PageHeader } from "@/components/ui";
 import { ROLE_LABEL } from "@/lib/roles";
 import { requireUser } from "@/server/auth/dal";
+import { getBusiness } from "@/server/business";
 
 export const metadata: Metadata = { title: "Account · Bayyan" };
 
 export default async function AccountPage() {
   const me = await requireUser();
+  const business = me.role === "admin" ? await getBusiness(me.distributorId) : null;
   const rows: [string, string][] = [
     ["Name", me.name],
     ["Email", me.email],
-    ["Role", ROLE_LABEL[me.role]],
+    ["Role", me.roles.length > 1 ? me.roles.map((r) => ROLE_LABEL[r]).join(" + ") : ROLE_LABEL[me.role]],
     ["Business", me.distributorName],
   ];
   return (
     <div className="max-w-xl">
-      <PageHeader title="Account" subtitle="Your login and password" />
+      <PageHeader title="Account" />
       <Card title="Profile" className="mb-5">
         <div className="flex items-center gap-3 border-b px-4 py-4">
           <span className="flex size-11 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-sky-500 to-indigo-600 text-base font-semibold text-white shadow-sm">
@@ -36,6 +39,13 @@ export default async function AccountPage() {
           ))}
         </dl>
       </Card>
+      {business && (
+        <Card title="Business details" className="mb-5">
+          <div className="px-4 py-4">
+            <BusinessForm initial={business} />
+          </div>
+        </Card>
+      )}
       <Card title="Change password">
         <div className="px-4 py-4">
           <ChangePasswordForm />

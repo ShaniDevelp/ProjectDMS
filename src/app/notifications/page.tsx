@@ -59,8 +59,7 @@ export default async function NotificationsPage({ searchParams }: PageProps<"/no
   return (
     <>
       <PageHeader
-        title="Notifications"
-        subtitle="Everything done in the system: what, by whom and when. Newest first."
+        title="Notifications"
         actions={data.stats.unread > 0 ? <MarkAllReadButton /> : null}
       />
 
@@ -109,13 +108,12 @@ export default async function NotificationsPage({ searchParams }: PageProps<"/no
       </PeriodFilterBar>
 
       <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <Summary label="Unread" value={data.stats.unread.toLocaleString("en-PK")} hint="Not opened yet" tone={data.stats.unread ? "amber" : undefined} href={href({ show: f.show === "unread" ? null : "unread" })} active={f.show === "unread"} />
-        <Summary label="Today" value={data.stats.today.toLocaleString("en-PK")} hint="Actions since midnight" href={withParams(BASE, {}, { period: "today" })} active={isToday} />
-        <Summary label="Last 7 days" value={data.stats.week.toLocaleString("en-PK")} hint="Actions this week" href={isWeek ? BASE : withParams(BASE, {}, { period: "week" })} active={isWeek} />
+        <Summary label="Unread" value={data.stats.unread.toLocaleString("en-PK")} tone={data.stats.unread ? "amber" : undefined} href={href({ show: f.show === "unread" ? null : "unread" })} active={f.show === "unread"} />
+        <Summary label="Today" value={data.stats.today.toLocaleString("en-PK")} href={withParams(BASE, {}, { period: "today" })} active={isToday} />
+        <Summary label="Last 7 days" value={data.stats.week.toLocaleString("en-PK")} href={isWeek ? BASE : withParams(BASE, {}, { period: "week" })} active={isWeek} />
         <Summary
           label="Cancelled / deleted"
-          value={data.stats.riskyWeek.toLocaleString("en-PK")}
-          hint="Last 7 days, worth a look"
+          value={data.stats.riskyWeek.toLocaleString("en-PK")}
           tone={data.stats.riskyWeek ? "red" : undefined}
           href={f.show === "risky" ? href({ show: null }) : withParams(BASE, {}, { show: "risky", period: "week" })}
           active={f.show === "risky"}
@@ -133,9 +131,7 @@ export default async function NotificationsPage({ searchParams }: PageProps<"/no
         />
 
         {data.counts.all === 0 && !anyFilter ? (
-          <EmptyState icon={BellOffIcon} title="Nothing has happened yet.">
-            Every save, submit, cancel, delete and setup change will be listed here with who did it.
-          </EmptyState>
+          <EmptyState icon={BellOffIcon} title="Nothing has happened yet." />
         ) : data.rows.length === 0 ? (
           <EmptyState icon={SearchXIcon} title={range.period === "all" ? "Nothing matches these filters." : `Nothing · ${periodText(range)}.`}>
             {range.period !== "all" ? (

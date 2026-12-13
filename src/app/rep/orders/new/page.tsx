@@ -17,7 +17,7 @@ export default async function RepNewOrderPage({ searchParams }: PageProps<"/rep/
 
   return (
     <>
-      <PageHeader title="New order" subtitle="Book an order at a shop. It is confirmed straight away and your administrator is notified." />
+      <PageHeader title="New order" />
       {options.customers.length === 0 ? (
         <div className="flex flex-col items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-4 text-sm text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300">
           <p className="flex items-start gap-2">

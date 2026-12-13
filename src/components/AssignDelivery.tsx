@@ -43,7 +43,7 @@ export function AssignDelivery({ invoiceId, no, customer, men }: { invoiceId: nu
       >
         Assign to delivery man <ArrowRightIcon className="size-3.5" />
       </button>
-      <Modal open={open} title={`Assign ${no}`} subtitle={`${customer} · it appears on the delivery man's phone straight away.`} onClose={() => setOpen(false)}>
+      <Modal open={open} title={`Assign ${no}`} subtitle={customer} onClose={() => setOpen(false)}>
         {men.length === 0 ? (
           <p className="text-sm text-muted-foreground">
             You have no delivery men yet.{" "}

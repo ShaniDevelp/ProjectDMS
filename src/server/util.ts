@@ -19,7 +19,11 @@ export const r = (n: number): string => round4(n).toFixed(4);
 
 /** YYYY-MM-DD in local server time. */
 export function today(): string {
-  const d = new Date();
+  return localDay(new Date());
+}
+
+/** YYYY-MM-DD of a moment in local server time (same clock as today()). */
+export function localDay(d: Date): string {
   const p = (x: number) => String(x).padStart(2, "0");
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }

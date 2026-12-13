@@ -3,7 +3,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { authDb, db } from "@/db";
 import { activityLog, users } from "@/db/schema";
 import { toReceiveSql } from "./collector";
-import { today, toNum } from "./util";
+import { localDay, today, toNum } from "./util";
 
 /**
  * Delivery-man cash check: money a delivery man took at shops versus what the office has booked as received.
@@ -82,8 +82,7 @@ async function cashRows(): Promise<Row[]> {
       i.no AS invoice_no, c.id AS customer_id, c.name AS customer,
       (SELECT coalesce(sum(x.collected), 0) FROM deliveries x WHERE x.invoice_id = d.invoice_id AND x.status IN ('delivered', 'partial')) AS collected,
       ${toReceiveSql(sql`d.invoice_id`)} AS pending,
-      extract(epoch FROM (now() - d.completed_at)) / 3600 AS hours,
-      d.completed_at::date::text AS day
+      extract(epoch FROM (now() - d.completed_at)) / 3600 AS hours
     FROM deliveries d
       JOIN sales_invoices i ON i.id = d.invoice_id
       JOIN customers c ON c.id = d.customer_id
@@ -119,7 +118,8 @@ export async function cashCheck(distributorId: number, range: CashRange | { from
     const collected = n(r.collected);
     const pending = n(r.pending);
     const hours = Math.max(0, n(r.hours));
-    const day = String(r.day);
+    // Day in server local time, so it matches today() even when the database clock is UTC.
+    const day = localDay(new Date(r.completed_at as string | Date));
     const inRange = (!from || day >= from) && (!to || day <= to);
     if (!inRange && pending <= 0) continue;
     const m = man(id);

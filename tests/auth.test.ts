@@ -6,13 +6,17 @@ import { items, salespersons, sessions, userTokens, users } from "@/db/schema";
 import { authorize, AuthError } from "@/server/auth/dal";
 import { hashPassword, verifyPassword } from "@/server/auth/password";
 import { allow } from "@/server/auth/rate-limit";
-import { changePassword, consumeToken, login, peekToken, signUp } from "@/server/auth/service";
-import { createSession, destroyUserSessions, findSessionUser } from "@/server/auth/session";
+import { changePassword, consumeToken, login, loginRole, peekToken, signUp } from "@/server/auth/service";
+import { createSession, destroyUserSessions, findSessionUser, setSessionRole } from "@/server/auth/session";
+import { deliveryMen } from "@/server/delivery";
+import { formOptions } from "@/server/queries";
 import { inviteUser, listTeam, newLink, revokeInvite, setActive, updateUser } from "@/server/auth/team";
 import { saveItem, saveSalesperson } from "@/server/masters";
+import { normRoles } from "@/lib/roles";
 import { closeDb, makeUser, newTenant, resetDb, tokenFor } from "./helpers";
 
 const jar = vi.hoisted(() => ({ token: undefined as string | undefined }));
+vi.mock("next/server", async (orig) => ({ ...(await orig<typeof import("next/server")>()), connection: async () => {} }));
 vi.mock("next/headers", () => ({
   cookies: async () => ({ get: (n: string) => (jar.token && n === "dms_session" ? { name: n, value: jar.token } : undefined), set() {}, delete() {} }),
   headers: async () => new Headers(),
@@ -255,8 +259,49 @@ describe("team management guards", () => {
     await expect(inviteUser(admin, { email: "r@example.com", role: "delivery" })).rejects.toThrow();
     await inviteUser(admin, { email: "r@example.com", role: "delivery", salespersonId: rider.id });
     await expect(inviteUser(admin, { email: "r2@example.com", role: "delivery", salespersonId: rider.id })).rejects.toThrow(/already has a login/);
-    // The employee's role then follows the login: it can't be changed from Employees.
-    await expect(runAsTenant(d.id, () => saveSalesperson({ name: "Rider", role: "salesperson" }, rider.id))).rejects.toThrow(/Team page/);
+    // Changing the employee's roles carries the login along; only the administrator role is kept to the Team page.
+    await runAsTenant(d.id, () => saveSalesperson({ name: "Rider", roles: ["salesperson", "delivery"] }, rider.id));
+    const [u] = await authDb.select().from(users).where(eq(users.email, "r@example.com"));
+    expect(u.roles).toEqual(["salesperson", "delivery"]);
+    expect(u.role).toBe("delivery");
+    await expect(runAsTenant(d.id, () => saveSalesperson({ name: "Rider", roles: ["admin"] }, rider.id))).rejects.toThrow(/Team page/);
+  });
+
+  it("one login with salesperson + delivery: picks a role at sign-in and can switch", async () => {
+    const d = await newTenant("D");
+    const admin = await asSession((await makeUser(d.id)).id);
+    const both = await emp(d.id, "Both", "salesperson");
+    const saved = await runAsTenant(d.id, () => saveSalesperson({ name: "Both", roles: "delivery,salesperson" }, both.id));
+    expect(saved.roles).toEqual(["salesperson", "delivery"]); // fixed order
+    expect(normRoles(["delivery", "admin", "salesperson"])).toEqual(["admin"]); // an administrator has only that role
+    // Either role finds the employee when making the login; the login gets both.
+    const inv = await inviteUser(admin, { email: "both@example.com", role: "delivery", salespersonId: both.id });
+    expect(inv.user.roles).toEqual(["salesperson", "delivery"]);
+    await consumeToken(inv.token, PW);
+
+    const u = await login({ email: "both@example.com", password: PW }, ctx);
+    expect(loginRole(u)).toEqual({ choose: ["salesperson", "delivery"] });
+    expect(loginRole(u, "delivery")).toEqual({ role: "delivery" });
+    expect(loginRole(u, "admin")).toEqual({ choose: ["salesperson", "delivery"] });
+
+    const { token } = await createSession(u.id, null, "delivery");
+    const s = (await findSessionUser(token))!;
+    expect(s.role).toBe("delivery");
+    expect(s.roles).toEqual(["salesperson", "delivery"]);
+    await setSessionRole(s.sessionId, "salesperson");
+    expect((await findSessionUser(token))!.role).toBe("salesperson");
+
+    // Listed both as a delivery man and as a salesperson.
+    expect((await deliveryMen(d.id)).map((x) => x.id)).toContain(u.id);
+    expect((await runAsTenant(d.id, () => formOptions())).salespersons.map((x) => x.id)).toContain(both.id);
+
+    // Delivery role taken away: the session falls back to what is left.
+    await runAsTenant(d.id, () => saveSalesperson({ name: "Both", roles: ["salesperson"] }, both.id));
+    await setSessionRole(s.sessionId, "delivery");
+    const after = (await findSessionUser(token))!;
+    expect(after.role).toBe("salesperson");
+    expect(after.roles).toEqual(["salesperson"]);
+    expect(loginRole(after)).toEqual({ role: "salesperson" });
   });
 
   it("duplicate email is refused across distributors too (one email = one login)", async () => {

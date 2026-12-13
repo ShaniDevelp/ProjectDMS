@@ -14,8 +14,7 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
   if (await getCurrentUser()) redirect(next);
   return (
     <AuthCard
-      title="Sign in"
-      subtitle="Use the email and password for your Bayyan login."
+      title="Sign in"
       footer={
         <>
           New distributor?{" "}

@@ -122,6 +122,8 @@ export function StockAdjustForm({ options, initial }: { options: FormOptions; in
         id,
         name: String(row.name ?? ""),
         code: String(row.code ?? ""),
+        generic_name: row.genericName ? String(row.genericName) : null,
+        sales_tax_pct: Number(row.salesTaxPct) || 0,
         pcs_per_carton: Number(row.pcsPerCarton) || 1,
         has_batch: Boolean(row.hasBatch),
         buy_rate: Number(row.buyRate) || 0,
@@ -459,7 +461,6 @@ export function StockAdjustForm({ options, initial }: { options: FormOptions; in
       <Modal
         open={!!quick}
         title={quick?.kind === "items" ? "New item" : "New warehouse"}
-        subtitle={quick?.kind === "items" ? "Saved to Setup → Items and selected on this line." : "Saved to Setup → Warehouses and selected here."}
         onClose={closeQuick}
       >
         {quick && (

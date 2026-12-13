@@ -40,6 +40,7 @@ export type Member = {
   name: string;
   email: string;
   role: Role;
+  roles: Role[];
   status: "invited" | "active" | "disabled";
   salespersonId: number | null;
   salespersonName: string | null;
@@ -48,13 +49,15 @@ export type Member = {
   createdAt: string;
 };
 /** An employee (Setup → Employees). `userId` = the login already made for them, if any. */
-type Person = { id: number; name: string; role: Role; active: boolean; userId: number | null };
+type Person = { id: number; name: string; role: Role; roles: Role[]; active: boolean; userId: number | null };
 type Link = { url: string; kind: "invite" | "reset"; name: string; expiresAt: string };
 type Ok = Extract<TeamResult, { ok: true }>;
 
 const ROLES: Role[] = ["admin", "salesperson", "delivery"];
 const STATUS_TONE = { active: "green", invited: "amber", disabled: "gray" } as const;
 const STATUS_LABEL = { active: "Active", invited: "Invite pending", disabled: "Disabled" } as const;
+
+const rolesText = (roles: Role[]) => roles.map((r) => ROLE_LABEL[r]).join(" + ");
 
 const fmtWhen = (iso: string | null) => (iso ? new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "Never");
 
@@ -186,7 +189,7 @@ export function TeamManager({ meId, members, salespeople }: { meId: number; memb
 
   const roleText = (m: Member) => (
     <>
-      {ROLE_LABEL[m.role]}
+      {rolesText(m.roles)}
       {m.salespersonName && <div className="text-xs text-muted-foreground">as {m.salespersonName}</div>}
     </>
   );
@@ -219,7 +222,7 @@ export function TeamManager({ meId, members, salespeople }: { meId: number; memb
                   <div className="min-w-0 flex-1 space-y-2">
                     {who(m)}
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pl-12 text-sm">
-                      <span>{ROLE_LABEL[m.role]}{m.salespersonName && <span className="text-muted-foreground"> · {m.salespersonName}</span>}</span>
+                      <span>{rolesText(m.roles)}{m.salespersonName && <span className="text-muted-foreground"> · {m.salespersonName}</span>}</span>
                       <Badge label={STATUS_LABEL[m.status]} tone={STATUS_TONE[m.status]} />
                     </div>
                     <div className="pl-12 text-xs text-muted-foreground">
@@ -334,13 +337,13 @@ function UserForm({
 
   // Employees of the picked role without a login yet (editing: their own employee always stays in the list).
   const choices = role
-    ? salespeople.filter((p) => (p.role === role && p.userId === null) || (edit && p.id === edit.salespersonId))
+    ? salespeople.filter((p) => (p.roles.includes(role) && p.userId === null) || (edit && p.id === edit.salespersonId))
     : [];
   const picked = salespeople.find((p) => String(p.id) === employeeId);
   const pickRole = (r: Role) => {
     setRole(r);
     // Keep the employee only if it still fits the new role.
-    if (picked && !(picked.role === r || (edit && picked.id === edit.salespersonId))) setEmployeeId("");
+    if (picked && !(picked.roles.includes(r) || (edit && picked.id === edit.salespersonId))) setEmployeeId("");
   };
 
   const submit = (e: FormEvent) => {
@@ -365,7 +368,7 @@ function UserForm({
   };
 
   return (
-    <Modal open={!!state} onClose={onClose} title={edit ? `Edit ${edit.name}` : "Add login"} subtitle={edit ? edit.email : "Pick the role, then the employee. They get a one-time link to set their own password."}>
+    <Modal open={!!state} onClose={onClose} title={edit ? `Edit ${edit.name}` : "Add login"} subtitle={edit ? edit.email : undefined}>
       <form onSubmit={submit} className="space-y-5">
         <FormAlert>{error}</FormAlert>
 
@@ -422,7 +425,7 @@ function UserForm({
               </Link>
             </p>
           )}
-          {edit && picked && picked.role !== role && (
+          {edit && picked && !picked.roles.includes(role as Role) && (
             <p className="mt-1.5 text-xs text-muted-foreground">{picked.name}&apos;s role in Employees changes to {ROLE_LABEL[role as Role].toLowerCase()} too.</p>
           )}
         </div>

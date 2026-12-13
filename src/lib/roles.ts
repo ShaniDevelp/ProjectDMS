@@ -27,3 +27,18 @@ export const repMayVisit = (path: string) =>
 export const DELIVERY_HOME = "/delivery";
 export const deliveryMayVisit = (path: string) =>
   path === DELIVERY_HOME || path.startsWith(`${DELIVERY_HOME}/`) || path === "/account" || path.startsWith("/account/");
+
+const ORDER: Role[] = ["admin", "salesperson", "delivery"];
+
+/**
+ * A clean role list: known roles only, no repeats, fixed order. An administrator has only that role;
+ * salesperson and delivery can be combined.
+ */
+export function normRoles(list: readonly string[]): Role[] {
+  const set = new Set(list.filter((r): r is Role => (ORDER as string[]).includes(r)));
+  if (set.has("admin")) return ["admin"];
+  return ORDER.filter((r) => set.has(r));
+}
+
+/** Home screen of each role. */
+export const roleHome = (role: Role) => (role === "salesperson" ? REP_HOME : role === "delivery" ? DELIVERY_HOME : "/");

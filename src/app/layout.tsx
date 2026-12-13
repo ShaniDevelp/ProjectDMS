@@ -56,7 +56,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     return (
       <Html>
         <RoleShell
-          user={{ name: user.name, email: user.email, role: user.role }}
+          user={{ name: user.name, email: user.email, role: user.role, roles: user.roles }}
           business={user.distributorName}
           home={REP_HOME}
           tabs={[
@@ -81,7 +81,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     return (
       <Html>
         <RoleShell
-          user={{ name: user.name, email: user.email, role: user.role }}
+          user={{ name: user.name, email: user.email, role: user.role, roles: user.roles }}
           business={user.distributorName}
           home={DELIVERY_HOME}
           tabs={[{ href: "/delivery", label: "My deliveries", exact: true }]}

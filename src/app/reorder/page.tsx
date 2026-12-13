@@ -39,15 +39,14 @@ export default async function ReorderPage({ searchParams }: { searchParams: Prom
           <span className="flex items-center gap-2">
             <SparklesIcon className="size-6 text-sky-600" /> Smart reorder
           </span>
-        }
-        subtitle="What to buy, from whom, and how much, based on how fast each item sells. It only makes drafts; you confirm."
+        }
       />
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Summary label="Items to order" value={data.count} hint={`out of ${data.checked} checked`} tone={data.count ? "amber" : "green"} />
-        <Summary label="Urgent" value={data.urgent} hint="Out of stock, or runs out before delivery" tone={data.urgent ? "red" : "green"} />
-        <Summary label="Suppliers" value={data.groups.length} hint="One draft purchase order each" />
-        <Summary label="Suggested order value" value={fmtMoney(data.total)} hint="At last purchase rate" />
+        <Summary label="Urgent" value={data.urgent} tone={data.urgent ? "red" : "green"} />
+        <Summary label="Suppliers" value={data.groups.length} />
+        <Summary label="Suggested order value" value={fmtMoney(data.total)} />
       </div>
 
       <section className="overflow-hidden rounded-xl border bg-card shadow-xs">
@@ -75,9 +74,7 @@ export default async function ReorderPage({ searchParams }: { searchParams: Prom
 
       {data.groups.length === 0 ? (
         <section className="rounded-xl border bg-card shadow-xs">
-          <EmptyState icon={CircleCheckIcon} title="Nothing to order right now" tone="good">
-            Every selling item has enough stock (or is already on order) to last until the next delivery.
-          </EmptyState>
+          <EmptyState icon={CircleCheckIcon} title="Nothing to order right now" tone="good" />
         </section>
       ) : (
         data.groups.map((g) => (

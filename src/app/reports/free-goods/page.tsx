@@ -128,7 +128,6 @@ export default async function FreeGoodsPage({ searchParams }: PageProps<"/report
     <>
       <PageHeader
         title="Free Goods (Schemes)"
-        subtitle="Free pieces suppliers give with your orders: what you got, what it saved you, and what is still owed."
         actions={newPo}
       />
 
@@ -186,14 +185,14 @@ export default async function FreeGoodsPage({ searchParams }: PageProps<"/report
         <Summary
           label="Money saved"
           value={fmtMoney(saved)}
-          hint={saved ? `At buying price · ${pct(saved, paidAmount + saved).toFixed(1)}% off your cost` : "At buying price"}
+          hint={saved ? `${pct(saved, paidAmount + saved).toFixed(1)}% off your cost` : undefined}
           tone={saved ? "green" : undefined}
         />
-        <Summary label="Extra sales value" value={fmtMoney(worth)} hint="If all free pieces are sold at your selling price" />
+        <Summary label="Extra sales value" value={fmtMoney(worth)} />
         <Summary
           label="Still to come"
           value={pcs(stillDue)}
-          hint={stillDue ? `${fmtMoney(stillDueValue)} promised on open orders` : "Suppliers have given everything promised"}
+          hint={stillDue ? `${fmtMoney(stillDueValue)} promised on open orders` : undefined}
           tone={stillDue ? "amber" : undefined}
           href={href({ view: "pending", page: null })}
           active={view === "pending"}
@@ -225,10 +224,7 @@ export default async function FreeGoodsPage({ searchParams }: PageProps<"/report
         }
       >
         {received.length === 0 && pending.length === 0 ? (
-          <ReportEmpty icon={GiftIcon} title="No free goods yet" action={newPo}>
-            When a supplier gives free pieces (e.g. 95 paid + 5 free), type them in the green <b>Free pcs</b> column on the Purchase Order or Goods Receipt. They will
-            show up here.
-          </ReportEmpty>
+          <ReportEmpty icon={GiftIcon} title="No free goods yet" action={newPo} />
         ) : pg.total === 0 ? (
           <ReportEmpty icon={view === "pending" ? PackageCheckIcon : SearchXIcon} title={view === "pending" ? "Nothing still to come." : "Nothing matches these filters."}>
             {view !== "pending" && range.period !== "all" ? (

@@ -178,7 +178,6 @@ export function BulkBar() {
       <Modal
         open={assignOpen}
         title={`Assign ${handOutIds.length} invoice${handOutIds.length === 1 ? "" : "s"}`}
-        subtitle="They appear on the delivery man's phone straight away."
         onClose={() => setAssignOpen(false)}
       >
         {men.length === 0 ? (

@@ -106,7 +106,7 @@ function PreviewBody({ ids, onClose }: { ids: number[]; onClose: () => void }) {
 
 export function PrintInvoicesModal({ ids, open, onClose }: { ids: number[]; open: boolean; onClose: () => void }) {
   return (
-    <Modal wide open={open} title={ids.length === 1 ? "Print invoice" : `Print ${ids.length} invoices`} subtitle={ids.length > 1 ? "One invoice per page." : undefined} onClose={onClose}>
+    <Modal wide open={open} title={ids.length === 1 ? "Print invoice" : `Print ${ids.length} invoices`} onClose={onClose}>
       {open && <PreviewBody ids={ids} onClose={onClose} />}
     </Modal>
   );

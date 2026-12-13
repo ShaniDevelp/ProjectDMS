@@ -37,8 +37,7 @@ export default async function CashCheckPage({ searchParams }: { searchParams: Pr
           <span className="flex items-center gap-2">
             <HandCoinsIcon className="size-6 text-sky-600" /> Cash check
           </span>
-        }
-        subtitle="Money your delivery men took at shops, and whether it has reached the office."
+        }
         actions={
           <Link href="/deliveries" className="btn">
             Deliveries board
@@ -49,9 +48,9 @@ export default async function CashCheckPage({ searchParams }: { searchParams: Pr
       <PeriodFilterBar action="/deliveries/cash" presets={periodPresets(t, true)} value={range} resetHref={range.period !== "today" ? "/deliveries/cash" : null} />
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <Summary label={`Collected · ${label}`} value={fmtMoney(data.totals.collected)} hint="Taken at shops" />
-        <Summary label={`Handed in · ${label}`} value={fmtMoney(data.totals.received)} hint="Booked as received" tone="green" />
-        <Summary label="Still with delivery men" value={fmtMoney(data.totals.pending)} hint="Any day, not received yet" tone={data.totals.pending ? "amber" : "green"} />
+        <Summary label={`Collected · ${label}`} value={fmtMoney(data.totals.collected)} />
+        <Summary label={`Handed in · ${label}`} value={fmtMoney(data.totals.received)} tone="green" />
+        <Summary label="Still with delivery men" value={fmtMoney(data.totals.pending)} tone={data.totals.pending ? "amber" : "green"} />
         <Summary
           label="Late"
           value={fmtMoney(data.totals.lateAmount)}
@@ -72,9 +71,7 @@ export default async function CashCheckPage({ searchParams }: { searchParams: Pr
 
       {data.men.length === 0 ? (
         <section className="rounded-xl border bg-card shadow-xs">
-          <EmptyState icon={CircleCheckIcon} title="All cash is handed in" tone="good">
-            No delivery man is holding money, and nothing was collected {label}.
-          </EmptyState>
+          <EmptyState icon={CircleCheckIcon} title="All cash is handed in" tone="good" />
         </section>
       ) : (
         <div className="grid gap-4 xl:grid-cols-2">

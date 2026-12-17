@@ -5,6 +5,7 @@ import { DocForm } from "@/components/DocForm";
 import { RepNotLinked } from "@/components/RepNotLinked";
 import { PageHeader } from "@/components/ui";
 import { requireRep } from "@/server/auth/dal";
+import { docSetup } from "@/server/doc-fields";
 import { repFormOptions } from "@/server/rep";
 
 export const metadata: Metadata = { title: "New order · Bayyan" };
@@ -13,7 +14,7 @@ export default async function RepNewOrderPage({ searchParams }: PageProps<"/rep/
   const me = await requireRep();
   if (!me.salespersonId) return <RepNotLinked />;
   const sp = await searchParams;
-  const options = await repFormOptions(me.salespersonId, me);
+  const [options, setup] = await Promise.all([repFormOptions(me.salespersonId, me), docSetup("sales_order")]);
 
   return (
     <>
@@ -29,7 +30,7 @@ export default async function RepNewOrderPage({ searchParams }: PageProps<"/rep/
           </Link>
         </div>
       ) : (
-        <DocForm kind="sales_order" rep options={options} prefill={null} defaults={{ customerId: typeof sp.customer === "string" ? sp.customer : undefined }} />
+        <DocForm kind="sales_order" rep options={options} setup={setup} prefill={null} defaults={{ customerId: typeof sp.customer === "string" ? sp.customer : undefined }} />
       )}
     </>
   );

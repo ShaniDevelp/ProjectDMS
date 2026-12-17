@@ -12,7 +12,7 @@ import { Modal } from "./Modal";
  * Print the sheets through a hidden frame that holds only the invoices (the app around them is not part of it),
  * so the browser's print preview stays light and shows exactly the paper copy.
  */
-function printSheets(sheetsHtml: string) {
+export function printSheets(sheetsHtml: string, title = "Invoices") {
   const frame = document.createElement("iframe");
   frame.setAttribute("aria-hidden", "true");
   frame.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden";
@@ -27,7 +27,7 @@ function printSheets(sheetsHtml: string) {
   // Same look as the app: copy its styles into the frame.
   const styles = [...document.querySelectorAll('link[rel="stylesheet"], style')].map((n) => n.outerHTML).join("");
   doc.open();
-  doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>Invoices</title>${styles}</head><body style="margin:0;background:#fff">${sheetsHtml}</body></html>`);
+  doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${title.replace(/[<&]/g, "")}</title>${styles}</head><body style="margin:0;background:#fff">${sheetsHtml}</body></html>`);
   doc.close();
   const go = () => {
     win.focus();

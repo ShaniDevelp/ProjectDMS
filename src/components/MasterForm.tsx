@@ -10,6 +10,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import type { MasterKind } from "@/lib/docs-meta";
 import { toast } from "@/lib/toast";
 import { forgetDialog } from "./DialogLink";
+import { ExpiryInput } from "./ExpiryInput";
 import { MultiSelect } from "./MultiSelect";
 import { flashHref } from "./Flash";
 import { FormAlert, PendingButton } from "./FormBits";
@@ -22,7 +23,7 @@ type Vals = Record<string, unknown>;
 type Base = { k: string; label: string; when?: (v: Vals) => boolean };
 type FieldDef = Base &
   (
-    | { type: "text" | "number" | "date"; required?: boolean; placeholder?: string }
+    | { type: "text" | "number" | "date" | "expiry"; required?: boolean; placeholder?: string }
     | { type: "bool" }
     | { type: "suggest"; placeholder: string; suggestions: string[]; required?: boolean }
     | { type: "select"; options: { value: string; label: string }[]; required?: boolean }
@@ -99,7 +100,7 @@ function fields(
           placeholder: "e.g. A025069",
           when: (v) => Boolean(v.hasBatch),
         },
-        { k: "expiryDate", label: "Expiry Date", type: "date", when: (v) => Boolean(v.hasBatch) },
+        { k: "expiryDate", label: "Expiry", type: "expiry", when: (v) => Boolean(v.hasBatch) },
         { k: "addStock", label: "Add to stock", type: "bool", when: () => Boolean(o.newItem) },
         { k: "stockQty", label: "Quantity (pcs)", type: "number", required: true, when: (v) => Boolean(o.newItem && v.addStock) },
         {
@@ -533,6 +534,8 @@ export function MasterForm({
                       </option>
                     ))}
                   </select>
+                ) : f.type === "expiry" ? (
+                  <ExpiryInput invalid={missing.has(f.k)} value={String(v[f.k] ?? "")} onChange={(iso) => update(f.k, iso)} />
                 ) : (
                   <input
                     className={`input ${missing.has(f.k) ? "border-red-400 bg-red-50/40" : ""} ${f.type === "number" ? "tabular-nums" : ""}`}

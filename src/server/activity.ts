@@ -24,6 +24,7 @@ export async function logActivity(e: {
     const user = await currentUser();
     await db.insert(activityLog).values({
       actor: user?.name ?? "System",
+      actorId: user?.id ?? null,
       action: e.action,
       entityKind: e.entityKind,
       entityId: e.entityId ?? null,
@@ -85,6 +86,14 @@ export async function latestActivity(limit = 5) {
     db.execute(sql`SELECT count(*)::int AS n FROM activity_log WHERE read_at IS NULL`),
   ]);
   return { items: rows.rows.map(toActivity), unread: Number(cnt.rows[0]?.n ?? 0) };
+}
+
+/** Live feed: what others did after entry `afterId` (oldest first, at most `limit`). */
+export async function activityAfter(afterId: number, meId: number, limit = 10) {
+  const r = await db.execute(
+    sql`SELECT * FROM (SELECT * FROM activity_log WHERE id > ${afterId} AND actor_id IS DISTINCT FROM ${meId} ORDER BY id DESC LIMIT ${limit}) x ORDER BY id`,
+  );
+  return r.rows.map(toActivity);
 }
 
 export const SHOWS = {

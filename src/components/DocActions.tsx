@@ -9,9 +9,16 @@ import { CANCEL_EFFECT, DOC_META, docHref, type DocKind } from "@/lib/docs-meta"
 import { toast } from "@/lib/toast";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { flashHref } from "./Flash";
-import { PrintInvoicesButton } from "./PrintInvoices";
+import { PrintInvoicesButton, printSheets } from "./PrintInvoices";
 
 export type NextStep = { kind: DocKind; label: string };
+
+/** A page with its own paper sheet prints just that sheet (light preview); other pages print as they are. */
+function printPage(title: string) {
+  const sheet = document.querySelector(".invoice-sheet");
+  if (sheet) printSheets(sheet.outerHTML, title);
+  else window.print();
+}
 type Command = "submit" | "cancel" | "delete" | "close" | "reopen";
 
 /**
@@ -171,7 +178,7 @@ export function DocActions({
       {extra}
       {status === "submitted" && printable && kind === "sales_invoice" && <PrintInvoicesButton ids={[id]} />}
       {status === "submitted" && printable && kind !== "sales_invoice" && (
-        <button className="btn" onClick={() => window.print()}>
+        <button className="btn" onClick={() => printPage(kind === "grn" ? "Purchase Receipt" : DOC_META[kind].title)}>
           <PrinterIcon />
           {kind === "grn" ? "Print Purchase Receipt" : "Print"}
         </button>

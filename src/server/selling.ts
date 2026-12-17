@@ -22,7 +22,8 @@ import { nextNo, SERIES } from "./numbering";
 import { outstanding, partyBalance, postParty, reverseParty } from "./party";
 import { allocateFefo, assertBatchUsable, move, reverseStock } from "./stock";
 import { addDays, assert, DomainError, m, r, round2, today, toNum } from "./util";
-import { priceLine } from "@/lib/pricing";
+import { calcHeader, calcLine, extraFree, MONEY_ROLES, type ChargeSnap, type CustomValues, type DocField } from "@/lib/doc-fields";
+import { fieldsOf, valuesFor } from "./doc-fields";
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Date must be YYYY-MM-DD");
 const money = z.coerce.number().min(0);
@@ -49,7 +50,26 @@ const salesLineFields = {
   taxPct: pctIn.optional(),
   awhPct: pctIn.optional(),
   bonusQty: z.coerce.number().int("Bonus must be whole pieces").min(0, "Bonus can’t be negative").optional(),
+  /** Custom column values, by field id. */
+  custom: z.record(z.string(), z.unknown()).optional(),
 };
+/** Header part shared by orders and invoices: custom header columns, and whether required columns are checked. */
+const customHead = {
+  custom: z.record(z.string(), z.unknown()).optional(),
+  requireFields: z.coerce.boolean().default(false),
+};
+
+/** A customer's AWH % and type (custom columns can be limited to some customer types). */
+type Cust = { awhPct: number; type: string | null };
+const custOf = (c: typeof customers.$inferSelect): Cust => ({ awhPct: toNum(c.awhPct), type: c.customerType ?? null });
+
+/** Header columns + document total from the priced lines. */
+function headerTotal(hf: DocField[], lines: { amount: number; qty: number }[], raw: unknown, cust: Cust, opts: { carried?: CustomValues | null; required?: boolean } = {}) {
+  const values = valuesFor(hf, raw, { carried: opts.carried, required: opts.required, customerType: cust.type });
+  const subtotal = round2(lines.reduce((s, l) => s + l.amount, 0));
+  const h = calcHeader(subtotal, lines.reduce((s, l) => s + l.qty, 0), hf, values, { customerType: cust.type });
+  return { total: h.total, custom: h.values, charges: h.customs };
+}
 
 type PricedLine = {
   itemId: number;
@@ -62,12 +82,22 @@ type PricedLine = {
   awhPct: number;
   rate: number;
   amount: number;
+  custom: CustomValues;
+  charges: ChargeSnap[];
 };
 
 /** Fill in defaults (item sale tax, customer AWH, order line pricing) and work out each line's money. */
 async function priceSalesLines<
-  L extends { itemId: number; batchId: number | null; qty: number; rate?: number; tp?: number; discPct?: number; taxPct?: number; awhPct?: number; bonusQty?: number },
->(tx: Tx, customerAwhPct: number, lines: L[], fromOrder: (l: L) => (typeof soLines.$inferSelect & { bonusLeft: number }) | undefined): Promise<(L & PricedLine)[]> {
+  L extends { itemId: number; batchId: number | null; qty: number; rate?: number; tp?: number; discPct?: number; taxPct?: number; awhPct?: number; bonusQty?: number; custom?: unknown },
+>(
+  tx: Tx,
+  cust: Cust,
+  fields: DocField[],
+  lines: L[],
+  fromOrder: (l: L) => (typeof soLines.$inferSelect & { bonusLeft: number }) | undefined,
+  opts: { required?: boolean } = {},
+): Promise<(L & PricedLine)[]> {
+  const customerAwhPct = cust.awhPct;
   const ids = [...new Set(lines.map((l) => l.itemId))];
   const taxOf = new Map(
     ids.length ? (await tx.select({ id: items.id, t: items.salesTaxPct }).from(items).where(inArray(items.id, ids))).map((x) => [x.id, toNum(x.t)]) : [],
@@ -88,8 +118,11 @@ async function priceSalesLines<
           ? sl.bonusLeft
           : Math.min(sl.bonusLeft, Math.floor((sl.bonusQty * l.qty) / Math.max(1, sl.qty)))
         : 0);
-    const p = priceLine({ qty: l.qty, tp, discPct, taxPct, awhPct, bonus: bonusQty });
-    return { ...l, tp, discPct, taxPct, awhPct, bonusQty, rate: p.rate, amount: p.amount };
+    const values = valuesFor(fields, l.custom, { carried: sl?.custom, required: opts.required, customerType: cust.type });
+    // Free pieces from "Free qty" columns join the bonus, except when the bonus comes from the order (already in it).
+    const extra = l.bonusQty !== undefined || !sl ? extraFree(fields, values, cust.type) : 0;
+    const p = calcLine({ qty: l.qty, rate: tp, discPct, taxPct, awhPct, bonus: bonusQty, sales: true }, fields, values, { customerType: cust.type });
+    return { ...l, tp, discPct, taxPct, awhPct, bonusQty: bonusQty + extra, rate: p.rate, amount: p.amount, custom: p.values, charges: p.customs };
   });
 }
 
@@ -105,6 +138,8 @@ const pricingCols = (l: PricedLine) => ({
   awhPct: l.awhPct.toFixed(2),
   rate: r(l.rate),
   amount: m(l.amount),
+  custom: l.custom,
+  charges: l.charges,
 });
 
 // ───────────────────────── Credit control ─────────────────────────
@@ -171,6 +206,7 @@ export const soInput = z.object({
   warehouseId: z.coerce.number().int().positive(),
   date: isoDate.default(today),
   remarks: z.string().optional().nullable(),
+  ...customHead,
   lines: z
     .array(
       z.object({
@@ -199,8 +235,10 @@ export async function createSalesOrder(input: unknown) {
     const [c] = await tx.select().from(customers).where(eq(customers.id, v.customerId));
     assert(c, "Customer not found");
     await checkLineBatches(tx, v.lines);
-    const lines = await priceSalesLines(tx, toNum(c.awhPct), v.lines, () => undefined);
-    const total = round2(lines.reduce((s, l) => s + l.amount, 0));
+    const [lf, hf] = await Promise.all([fieldsOf("sales_order", "line"), fieldsOf("sales_order", "header")]);
+    const lines = await priceSalesLines(tx, custOf(c), lf, v.lines, () => undefined, { required: v.requireFields });
+    const head = headerTotal(hf, lines, v.custom, custOf(c), { required: v.requireFields });
+    const total = head.total;
     const [so] = await tx
       .insert(salesOrders)
       .values({
@@ -211,6 +249,8 @@ export async function createSalesOrder(input: unknown) {
         warehouseId: v.warehouseId,
         remarks: v.remarks ?? null,
         total: m(total),
+        custom: head.custom,
+        charges: head.charges,
       })
       .returning();
     await tx
@@ -320,6 +360,7 @@ export const invoiceInput = z.object({
   paidNow: z.coerce.number().min(0, "Paid amount can’t be negative").default(0),
   paidMethod: z.enum(["cash", "bank", "cheque"]).default("cash"),
   paidReference: z.string().optional().nullable(),
+  ...customHead,
   lines: z
     .array(
       z.object({
@@ -340,8 +381,21 @@ export async function createSalesInvoice(input: unknown) {
     assert(lines.length > 0, "Enter a qty on at least one line");
     await checkLineBatches(tx, lines);
     let sls: (typeof soLines.$inferSelect & { bonusLeft: number })[] = [];
+    let carriedHead: CustomValues | null = null;
+    const [lf, hf] = await Promise.all([fieldsOf("sales_invoice", "line"), fieldsOf("sales_invoice", "header")]);
     if (v.soId) {
       const so = await lockSo(tx, v.soId);
+      // Header columns come from the order; fixed amounts (freight…) only on its first invoice.
+      const [{ billed }] = await tx
+        .select({ billed: sql<number>`count(*)::int` })
+        .from(salesInvoices)
+        .where(and(eq(salesInvoices.soId, v.soId), eq(salesInvoices.status, "submitted")));
+      carriedHead = Object.fromEntries(
+        Object.entries(so.custom ?? {}).filter(([id]) => {
+          const f = hf.find((x) => String(x.id) === id);
+          return f && !(billed > 0 && MONEY_ROLES.includes(f.role) && f.type !== "percent");
+        }),
+      );
       assert(so.status === "submitted" && !so.closed, `${so.no} is not open for invoicing`);
       assert(so.customerId === v.customerId, `${so.no} belongs to another customer`);
       const given = await tx
@@ -360,8 +414,11 @@ export async function createSalesInvoice(input: unknown) {
         assert(sl && sl.itemId === l.itemId, "Invoice line does not match the sales order");
       }
     }
-    const rows = await priceSalesLines(tx, toNum(c.awhPct), lines, (l) => (l.soLineId ? sls.find((s) => s.id === l.soLineId) : undefined));
-    const total = round2(rows.reduce((s, l) => s + l.amount, 0));
+    const rows = await priceSalesLines(tx, custOf(c), lf, lines, (l) => (l.soLineId ? sls.find((s) => s.id === l.soLineId) : undefined), {
+      required: v.requireFields,
+    });
+    const head = headerTotal(hf, rows, v.custom, custOf(c), { carried: carriedHead, required: v.requireFields });
+    const total = head.total;
     const paidNow = round2(v.paidNow);
     assert(paidNow <= total, `Paid now (Rs ${fmt(paidNow)}) can’t be more than the bill total (Rs ${fmt(total)})`);
     const [inv] = await tx
@@ -379,6 +436,8 @@ export async function createSalesInvoice(input: unknown) {
         paidNow: m(paidNow),
         paidMethod: paidNow > 0 ? v.paidMethod : null,
         paidReference: paidNow > 0 ? v.paidReference?.trim() || null : null,
+        custom: head.custom,
+        charges: head.charges,
       })
       .returning();
     await tx.insert(invoiceLines).values(

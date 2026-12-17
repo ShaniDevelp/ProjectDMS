@@ -3,16 +3,35 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { CircleAlertIcon, Loader2Icon, PlusIcon, XIcon } from "lucide-react";
-import { useCallback, useMemo, useState, useTransition, type ReactNode } from "react";
+import { Fragment, useCallback, useMemo, useState, useTransition, type ReactNode } from "react";
 import { createDocAction, receivePurchaseOrderAction } from "@/app/actions";
 import { Checkbox } from "@/components/ui/checkbox";
 import { toast } from "@/lib/toast";
 import { createRepOrderAction } from "@/app/rep-actions";
 import { DOC_META, docHref, fmtMoney, fmtQty, rateLabel, type DocKind } from "@/lib/docs-meta";
 import type { FormOptions, Prefill } from "@/server/queries";
-import { priceLine } from "@/lib/pricing";
+import {
+  calcHeader,
+  calcLine,
+  defaultValue,
+  extraFree,
+  fieldApplies,
+  fieldColKey,
+  fmtValue,
+  headerFields,
+  isFieldDocKind,
+  lineFields,
+  resolveColumns,
+  type CustomValues,
+  type DocField,
+  type DocLayout,
+  type LineCalc,
+} from "@/lib/doc-fields";
 import { PendingAttachments, uploadFiles } from "./Attachments";
 import { MasterForm } from "./MasterForm";
+import { ColumnsButton } from "./ColumnsManager";
+import { ExpiryInput } from "./ExpiryInput";
+import { fmtExpiry } from "@/lib/expiry";
 import { Modal } from "./Modal";
 import { locReady, locStale, OrderLocation, readGps, type OrderLoc } from "./OrderLocation";
 
@@ -44,6 +63,8 @@ type Line = {
   maxQty: number | null;
   condition: "good" | "damaged";
   dir: "add" | "remove";
+  /** Custom column values, by field id. */
+  custom: Record<string, string | boolean>;
 };
 
 const CFG: Record<DocKind, { lines: LineMode; rate: "sell" | "buy" | null; fixed: boolean }> = {
@@ -99,6 +120,7 @@ function toOption(kind: QuickKind, r: Record<string, unknown>) {
         id,
         name,
         awh_pct: num(r.awhPct),
+        customer_type: r.customerType ? String(r.customerType) : null,
         salesperson_id: r.salespersonId ? Number(r.salespersonId) : null,
         credit_limit: r.creditLimit === null || r.creditLimit === undefined ? null : num(r.creditLimit),
         credit_days: num(r.creditDays),
@@ -140,7 +162,11 @@ const blankLine = (): Line => ({
   maxQty: null,
   condition: "good",
   dir: "add",
+  custom: {},
 });
+
+/** Field value as the form holds it (inputs are strings, Yes/No is a boolean). */
+const formValue = (v: unknown): string | boolean => (typeof v === "boolean" ? v : v === null || v === undefined ? "" : String(v));
 
 export function DocForm({
   kind,
@@ -148,7 +174,10 @@ export function DocForm({
   prefill,
   defaults,
   rep = false,
+  setup,
 }: {
+  /** Custom columns and column layout of this document type. */
+  setup?: { fields: DocField[]; layout: DocLayout | null };
   /** Salesperson mode: own shops only, fixed prices, no warehouse / salesperson / attachments, books straight away. */
   rep?: boolean;
   kind: DocKind;
@@ -160,6 +189,21 @@ export function DocForm({
   const router = useRouter();
   const cfg = CFG[kind];
   const meta = DOC_META[kind];
+  const allFields = useMemo(() => setup?.fields ?? [], [setup?.fields]);
+  const lf = useMemo(() => lineFields(kind, allFields), [kind, allFields]);
+  const hf = useMemo(() => headerFields(kind, allFields), [kind, allFields]);
+  const lineDefaults = useMemo(
+    () => Object.fromEntries(lf.filter((x) => x.type !== "formula").map((x) => [String(x.id), formValue(defaultValue(x))])),
+    [lf],
+  );
+  const fresh = (): Line => ({ ...blankLine(), custom: { ...lineDefaults } });
+  /** Keep only this document's fields from carried values, over the defaults. */
+  const customFrom = (src: unknown): Line["custom"] => {
+    const v = (src && typeof src === "object" ? src : {}) as Record<string, unknown>;
+    const out: Line["custom"] = { ...lineDefaults };
+    for (const x of lf) if (x.type !== "formula" && String(x.id) in v) out[String(x.id)] = formValue(v[String(x.id)]);
+    return out;
+  };
 
   // Local copy of the pick-lists so records added from the popup show up immediately.
   const [lists, setLists] = useState<Lists>(() => ({
@@ -200,6 +244,11 @@ export function DocForm({
     return h;
   });
   const set = (k: string, v: string) => setHead((h) => ({ ...h, [k]: v }));
+  /** Custom header columns. */
+  const [hcustom, setHcustom] = useState<Record<string, string | boolean>>(() => {
+    const carried = (ph.custom ?? {}) as Record<string, unknown>;
+    return Object.fromEntries(hf.filter((x) => x.type !== "formula").map((x) => [String(x.id), formValue(String(x.id) in carried ? carried[String(x.id)] : defaultValue(x))]));
+  });
 
   const [lines, setLines] = useState<Line[]>(() => {
     if (prefill?.lines.length) {
@@ -208,20 +257,22 @@ export function DocForm({
         const p = itemById.get(itemId)?.pcs_per_carton ?? 1;
         const q = Number(l.qty ?? 0);
         return {
-          ...blankLine(),
+          ...fresh(),
           itemId,
           ctn: p > 1 ? String(Math.floor(q / p) || "") : "",
           pcs: p > 1 ? String(q % p || "") : String(q || ""),
           rate: String(Number(l.tp ?? l.rate ?? 0)),
           batchId: l.batch_id ? String(l.batch_id) : "",
-          bonus: Number(l.bonus_qty) ? String(Number(l.bonus_qty)) : "",
+          // Free pieces from "Free qty" columns come back through those columns.
+          bonus: Number(l.bonus_qty) - extraFree(lf, l.custom as CustomValues) > 0 ? String(Number(l.bonus_qty) - extraFree(lf, l.custom as CustomValues)) : "",
+          custom: customFrom(l.custom),
           disc: Number(l.disc_pct) ? String(Number(l.disc_pct)) : "",
           tax: Number(l.tax_pct) ? String(Number(l.tax_pct)) : "",
           awh: Number(l.awh_pct) ? String(Number(l.awh_pct)) : "",
           sourceId: Number(l.po_line_id ?? l.grn_line_id ?? l.so_line_id ?? l.invoice_line_id),
           maxQty: l.max_qty !== undefined ? Number(l.max_qty) : null,
           ...(() => {
-            const f = Number(l.free_qty ?? 0);
+            const f = Math.max(0, Number(l.free_qty ?? 0) - extraFree(lf, l.custom as CustomValues));
             return { freeCtn: p > 1 ? String(Math.floor(f / p) || "") : "", free: p > 1 ? String(f % p || "") : String(f || "") };
           })(),
         };
@@ -235,7 +286,7 @@ export function DocForm({
           const p = it.pcs_per_carton || 1;
           const rate = cfg.rate === "sell" ? it.sell_rate : cfg.rate === "buy" ? it.buy_rate : 0;
           return {
-            ...blankLine(),
+            ...fresh(),
             itemId: d.itemId,
             ctn: p > 1 ? String(Math.floor(d.qty / p) || "") : "",
             pcs: p > 1 ? String(d.qty % p || "") : String(d.qty),
@@ -243,7 +294,7 @@ export function DocForm({
           };
         });
     }
-    return cfg.lines ? [blankLine()] : [];
+    return cfg.lines ? [fresh()] : [];
   });
   const patch = (key: number, p: Partial<Line>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...p } : l)));
 
@@ -257,15 +308,38 @@ export function DocForm({
   /** Pieces you pay for. */
   const paidOf = (l: Line) => (hasFree && l.freeMode === "included" ? Math.max(0, qtyOf(l) - freeOf(l)) : qtyOf(l));
   /** Pieces that go into stock. */
-  const stockOf = (l: Line) => paidOf(l) + freeOf(l);
+  const stockOf = (l: Line) => paidOf(l) + freeOf(l) + (hasFree ? extraFree(lf, l.custom) : 0);
   const isSale = kind === "sales_order" || kind === "sales_invoice";
   /** Sales line money: T.P − Disc % = Net Rate; + Sale Tax + AWH = Net Amount (see lib/pricing). */
-  const priceOf = (l: Line) =>
-    priceLine({ qty: qtyOf(l), tp: Number(l.rate) || 0, discPct: Number(l.disc) || 0, taxPct: Number(l.tax) || 0, awhPct: Number(l.awh) || 0, bonus: Number(l.bonus) || 0 });
-  const amountOf = (l: Line) => (isSale ? priceOf(l).amount : paidOf(l) * (Number(l.rate) || 0));
+  /** Purchases: supplier's discount % on the buying rate. */
+  const hasDisc = kind === "purchase_order" || kind === "grn" || kind === "purchase_bill";
+  const discOf = (l: Line) => (hasDisc ? Math.min(100, Number(l.disc) || 0) : 0);
+  const ctype = isSale ? (lists.customers.find((c) => String(c.id) === head.customerId)?.customer_type ?? null) : undefined;
+  /** Line money with the custom columns (same sums as the server: lib/doc-fields). */
+  const calcOf = (l: Line): LineCalc =>
+    isSale
+      ? calcLine(
+          { qty: qtyOf(l), rate: Number(l.rate) || 0, discPct: Number(l.disc) || 0, taxPct: Number(l.tax) || 0, awhPct: Number(l.awh) || 0, bonus: Number(l.bonus) || 0, sales: true },
+          lf,
+          l.custom,
+          { customerType: ctype },
+        )
+      : calcLine({ qty: paidOf(l), rate: Number(l.rate) || 0, discPct: discOf(l), sales: false }, lf, l.custom);
+  const moneyKind = isSale || hasDisc;
+  const amountOf = (l: Line) => (moneyKind ? calcOf(l).amount : paidOf(l) * (Number(l.rate) || 0));
+  /** Extra free pieces from "Free qty" columns. */
+  const freeExtraOf = (l: Line) => extraFree(lf, l.custom, ctype);
   /** Pieces that leave stock: sales also ship the bonus. */
-  const outOf = (l: Line) => qtyOf(l) + (isSale ? Number(l.bonus) || 0 : 0);
-  const total = lines.reduce((s, l) => s + amountOf(l), 0);
+  const outOf = (l: Line) => qtyOf(l) + (isSale ? (Number(l.bonus) || 0) + freeExtraOf(l) : 0);
+  const subtotal = lines.reduce((s, l) => s + (l.itemId ? amountOf(l) : 0), 0);
+  const headCalc = calcHeader(
+    subtotal,
+    lines.reduce((s, l) => s + (l.itemId ? qtyOf(l) : 0), 0),
+    hf,
+    hcustom,
+    { customerType: ctype },
+  );
+  const total = headCalc.total;
   // Sales invoice: always "Pending" when made, even for a cash-only shop. The delivery man collects on delivery and the
   // office books the receipt then, so nothing is paid here.
   const paidNow = 0;
@@ -294,7 +368,7 @@ export function DocForm({
       const i = ls.findIndex((x) => x.key === l.key);
       const taken = new Set(ls.filter((x) => x.itemId === l.itemId).map(lineBatch));
       const next = batchesOf(l.itemId).find((b) => !isExpired(b) && !taken.has(String(b.id)));
-      const line: Line = { ...blankLine(), itemId: l.itemId, rate: l.rate, batchId: next ? String(next.id) : "" };
+      const line: Line = { ...fresh(), itemId: l.itemId, rate: l.rate, batchId: next ? String(next.id) : "" };
       return [...ls.slice(0, i + 1), line, ...ls.slice(i + 1)];
     });
 
@@ -385,7 +459,9 @@ export function DocForm({
             taxPct: Number(l.tax) || 0,
             awhPct: Number(l.awh) || 0,
             bonusQty: Number(l.bonus) || 0,
+            ...(rep ? {} : { custom: l.custom }),
           })),
+          ...(rep ? {} : { custom: hcustom, requireFields: true }),
         };
       case "purchase_order":
         return {
@@ -398,8 +474,12 @@ export function DocForm({
             qty: paidOf(l),
             freeQty: freeOf(l),
             rate: l.rate || 0,
+            discPct: discOf(l),
+            custom: l.custom,
             ...(receive ? { rejectedQty: Number(l.rejected) || 0, batchNo: l.batchNo || null, expiryDate: l.expiry || null } : {}),
           })),
+          custom: hcustom,
+          requireFields: true,
         };
       case "grn":
         return {
@@ -415,9 +495,13 @@ export function DocForm({
             rejectedQty: Number(l.rejected) || 0,
             freeQty: freeOf(l),
             rate: l.rate || 0,
+            discPct: discOf(l),
             batchNo: l.batchNo || null,
             expiryDate: l.expiry || null,
+            custom: l.custom,
           })),
+          custom: hcustom,
+          requireFields: true,
         };
       case "purchase_bill":
         return {
@@ -426,7 +510,9 @@ export function DocForm({
           grnId: ph.grnId,
           supplierBillNo: head.supplierBillNo || null,
           dueDate: head.dueDate || null,
-          lines: used.map((l) => ({ grnLineId: l.sourceId, qty: qtyOf(l), rate: l.rate || 0 })),
+          lines: used.map((l) => ({ grnLineId: l.sourceId, qty: qtyOf(l), rate: l.rate || 0, discPct: discOf(l), custom: l.custom })),
+          custom: hcustom,
+          requireFields: true,
         };
       case "sales_return":
         return {
@@ -501,6 +587,8 @@ export function DocForm({
         return fail(
           `Enter the batch no. and expiry date for: ${noBatch.map((l) => itemById.get(l.itemId)?.name).join(", ")}. These items are batch tracked (copy it from the carton).`,
         );
+      const req = rep ? [] : missingRequired();
+      if (req.length) return fail(`Fill in: ${req.slice(0, 5).join(", ")}${req.length > 5 ? ` +${req.length - 5} more` : ""}`);
       const bad = lines.find((l) => l.itemId && freeTooMany(l));
       if (bad) return fail(`${itemById.get(bad.itemId)?.name ?? "An item"}: free (${qtyText(bad, freeOf(bad))}) can't be more than the total qty (${qtyText(bad, qtyOf(bad))}) when they are included.`);
       if (rep) {
@@ -584,6 +672,79 @@ export function DocForm({
   // Purchase order / GRN: "Other" for a one-off seller. It saves to the supplier named "Other" (made on first use).
   const otherPick = kind === "purchase_order" || kind === "grn";
   const otherValue = String(lists.suppliers.find((s) => isOtherSupplier(s.name))?.id ?? "other");
+
+  // ───── columns: order / names / visibility from the layout, plus custom columns ─────
+  const layoutKind = isFieldDocKind(kind) ? kind : null;
+  const resolved = layoutKind ? resolveColumns(layoutKind, "screen", setup?.layout, allFields) : [];
+  const renamed = new Map(resolved.filter((c) => c.label !== (c.builtin?.label ?? c.field?.label)).map((c) => [c.key, c.label]));
+  const shownLineFields = rep ? [] : resolved.filter((c) => c.show && c.field).map((c) => c.field!);
+  const colOrder = layoutKind
+    ? ["#", ...resolved.filter((c) => c.show && (!c.field || !rep)).map((c) => c.key), "remove"]
+    : ["#", "item", "dir", "ctn", "pcs", "rate", "batch", "condition", "qty", "amount", "remove"];
+  const H = (key: string, node: ReactNode, cls?: string) => (renamed.has(key) ? <th className={cls}>{renamed.get(key)}</th> : node);
+  const heads: Record<string, ReactNode> = {
+    "#": <th className="w-8">#</th>,
+    item: H("item", <th className="min-w-56">Item</th>, "min-w-56"),
+    dir: kind === "stock_adjustment" ? <th className="w-32">Add / Remove</th> : null,
+    ctn: H("ctn", <th className="w-20 min-w-20">Ctn</th>, "w-20 min-w-20"),
+    pcs: H("pcs", <th className="w-20 min-w-20">Pcs</th>, "w-20 min-w-20"),
+    free: hasFree
+      ? H(
+          "free",
+          <th className="w-44 min-w-40 whitespace-nowrap">
+            Free 🎁 <span className="font-normal text-muted-foreground">ctn + pcs</span>
+          </th>,
+          "w-44 min-w-40 whitespace-nowrap",
+        )
+      : null,
+    disc: hasDisc || isSale ? H("disc", <th className="w-20 whitespace-nowrap">Disc %</th>, "w-20 whitespace-nowrap") : null,
+    rejected: recv ? H("rejected", <th className="w-24 whitespace-nowrap">Rejected pcs</th>, "w-24 whitespace-nowrap") : null,
+    batch: isSale
+      ? H("batch", <th className="min-w-44">Batch No.</th>, "min-w-44")
+      : recv || kind === "stock_adjustment" || poBatchCol
+        ? H("batch", <th>Batch / Expiry</th>)
+        : null,
+    expiry: isSale ? H("expiry", <th className="whitespace-nowrap">Expiry Date</th>, "whitespace-nowrap") : null,
+    bonus: isSale ? H("bonus", <th className="w-20 min-w-20">Bonus</th>, "w-20 min-w-20") : null,
+    rate: showRate || kind === "stock_adjustment" ? H("rate", <th className="w-28 whitespace-nowrap">{isSale ? "T.P / pc" : rateLabel(kind)}</th>, "w-28 whitespace-nowrap") : null,
+    net_rate: isSale ? H("net_rate", <th className="num whitespace-nowrap">Net Rate</th>, "num whitespace-nowrap") : null,
+    tax: isSale ? H("tax", <th className="w-20 whitespace-nowrap">Sale Tax %</th>, "w-20 whitespace-nowrap") : null,
+    awh: isSale ? H("awh", <th className="w-20 whitespace-nowrap">AWH Tax %</th>, "w-20 whitespace-nowrap") : null,
+    condition: kind === "sales_return" ? <th>Condition</th> : null,
+    qty: H("qty", <th className="num whitespace-nowrap">{isSale ? "Total Stock" : "Qty"}</th>, "num whitespace-nowrap"),
+    amount: showRate ? H("amount", <th className="num whitespace-nowrap">{isSale ? "Net Amount" : "Amount"}</th>, "num whitespace-nowrap") : null,
+    remove: !cfg.fixed ? <th className="w-8"></th> : null,
+  };
+  for (const fl of shownLineFields) heads[fieldColKey(fl.id)] = <th className="whitespace-nowrap">{renamed.get(fieldColKey(fl.id)) ?? fl.label}{fl.required ? " *" : ""}</th>;
+
+  const setCustom = (key: number, id: number, v: string | boolean) =>
+    setLines((ls) => ls.map((x) => (x.key === key ? { ...x, custom: { ...x.custom, [String(id)]: v } } : x)));
+  /** One custom column cell on a line. */
+  const customCell = (l: Line, fl: DocField, lc: LineCalc | null) => {
+    const off = !l.itemId || (isSale && !fieldApplies(fl, ctype));
+    const missing = tried && fl.required && !off && fl.type !== "bool" && fl.type !== "formula" && !String(l.custom[String(fl.id)] ?? "").trim();
+    if (fl.type === "formula") {
+      const v = lc?.values[String(fl.id)];
+      return <div className="num pt-2 text-sm whitespace-nowrap tabular-nums">{off || v === undefined ? <span className="text-muted-foreground/50">—</span> : fmtValue(fl, v)}</div>;
+    }
+    const snap = lc?.customs.find((c) => c.id === fl.id);
+    return (
+      <>
+        <FieldInput field={fl} value={l.custom[String(fl.id)] ?? ""} disabled={off} invalid={missing} onChange={(v) => setCustom(l.key, fl.id, v)} />
+        {snap && snap.amount !== 0 && fl.type === "percent" && <div className="mt-1 text-right text-xs text-muted-foreground">{fmtMoney(snap.amount)}</div>}
+      </>
+    );
+  };
+  /** Required custom columns left empty, as "Label (item)". */
+  const missingRequired = () => {
+    const out: string[] = [];
+    for (const fl of hf) if (fl.required && fl.type !== "bool" && fl.type !== "formula" && (!isSale || fieldApplies(fl, ctype)) && !String(hcustom[String(fl.id)] ?? "").trim()) out.push(fl.label);
+    for (const l of lines.filter((x) => x.itemId))
+      for (const fl of lf)
+        if (fl.required && fl.type !== "bool" && fl.type !== "formula" && (!isSale || fieldApplies(fl, ctype)) && !String(l.custom[String(fl.id)] ?? "").trim())
+          out.push(`${fl.label} (${itemById.get(l.itemId)?.name ?? "item"})`);
+    return out;
+  };
 
   return (
     <div className="space-y-4 pb-24">
@@ -729,6 +890,24 @@ export function DocForm({
               </select>
             </Fld>
           )}
+          {!rep &&
+            hf.map((fl) =>
+              fl.type === "formula" ? (
+                <Fld key={fl.id} label={fl.label}>
+                  <div className="input flex items-center bg-muted/40 tabular-nums">{fmtValue(fl, headCalc.values[String(fl.id)])}</div>
+                </Fld>
+              ) : (
+                <Fld key={fl.id} label={`${fl.label}${fl.required ? " *" : ""}`}>
+                  <FieldInput
+                    field={fl}
+                    value={hcustom[String(fl.id)] ?? ""}
+                    disabled={isSale && !fieldApplies(fl, ctype)}
+                    invalid={tried && fl.required && fl.type !== "bool" && !String(hcustom[String(fl.id)] ?? "").trim()}
+                    onChange={(v) => setHcustom((h) => ({ ...h, [String(fl.id)]: v }))}
+                  />
+                </Fld>
+              ),
+            )}
           <div className="sm:col-span-2 lg:col-span-4">
             <Fld label="Remarks">
               <input className="input" placeholder="Optional note" value={head.remarks ?? ""} onChange={(e) => set("remarks", e.target.value)} />
@@ -771,49 +950,28 @@ export function DocForm({
           <SectionHead
             title={`Items${usedLines.length ? ` (${usedLines.length})` : ""}`}
             action={
-              !cfg.fixed && (
-                <button type="button" className="btn shrink-0" onClick={() => setLines((ls) => [...ls, blankLine()])}>
-                  <PlusIcon className="size-4" /> Add item
-                </button>
-              )
+              <div className="flex shrink-0 gap-2">
+                {!rep && layoutKind && setup && (
+                  <ColumnsButton
+                    kind={layoutKind}
+                    fields={setup.fields}
+                    layout={setup.layout}
+                    customerTypes={[...new Set(lists.customers.map((c) => c.customer_type).filter((t): t is string => !!t))].sort()}
+                  />
+                )}
+                {!cfg.fixed && (
+                  <button type="button" className="btn shrink-0" onClick={() => setLines((ls) => [...ls, fresh()])}>
+                    <PlusIcon className="size-4" /> Add item
+                  </button>
+                )}
+              </div>
             }
           />
           <div className="overflow-x-auto">
             <table className="tbl">
               <thead>
                 <tr>
-                  <th className="w-8">#</th>
-                  <th className="min-w-56">Item</th>
-                  {kind === "stock_adjustment" && <th className="w-32">Add / Remove</th>}
-                  <th className="w-20 min-w-20">Ctn</th>
-                  <th className="w-20 min-w-20">Pcs</th>
-                  {hasFree && (
-                    <th className="w-44 min-w-40 whitespace-nowrap" title="Goods the supplier gives free under a scheme, in cartons and/or pieces. Choose whether they come on top of the qty (Extra) or are part of it (Included). Never charged, added to stock at zero cost.">
-                      Free 🎁 <span className="font-normal text-muted-foreground">ctn + pcs</span>
-                    </th>
-                  )}
-                  {recv && <th className="w-24 whitespace-nowrap">Rejected pcs</th>}
-                  {isSale && (
-                    <>
-                      <th className="min-w-44">Batch No.</th>
-                      <th className="whitespace-nowrap">Expiry Date</th>
-                    </>
-                  )}
-                  {isSale && <th className="w-20 min-w-20">Bonus</th>}
-                  {(showRate || kind === "stock_adjustment") && <th className="w-28 whitespace-nowrap">{isSale ? "T.P / pc" : rateLabel(kind)}</th>}
-                  {isSale && (
-                    <>
-                      <th className="w-20 whitespace-nowrap">Disc %</th>
-                      <th className="num whitespace-nowrap">Net Rate</th>
-                      <th className="w-20 whitespace-nowrap">Sale Tax %</th>
-                      <th className="w-20 whitespace-nowrap">AWH Tax %</th>
-                    </>
-                  )}
-                  {(recv || kind === "stock_adjustment" || poBatchCol) && <th>Batch / Expiry</th>}
-                  {kind === "sales_return" && <th>Condition</th>}
-                  <th className="num whitespace-nowrap">{isSale ? "Total Stock" : "Qty"}</th>
-                  {showRate && <th className="num whitespace-nowrap">{isSale ? "Net Amount" : "Amount"}</th>}
-                  {!cfg.fixed && <th className="w-8"></th>}
+                  {colOrder.map((k) => (heads[k] ? <Fragment key={k}>{heads[k]}</Fragment> : null))}
                 </tr>
               </thead>
               <tbody>
@@ -825,13 +983,14 @@ export function DocForm({
                     avail !== null &&
                     (kind === "sales_order" || kind === "sales_invoice" || kind === "stock_transfer" || (kind === "stock_adjustment" && l.dir === "remove")) &&
                     outOf(l) > avail;
-                  const p = isSale ? priceOf(l) : null;
+                  const lc = l.itemId && moneyKind ? calcOf(l) : null;
+                  const p = isSale ? lc : null;
                   const pickedBatch = it?.has_batch && picksBatch ? options.allBatches.find((b) => String(b.id) === lineBatch(l)) : undefined;
                   const lockedItem = cfg.fixed || l.sourceId !== null;
                   const showStock = avail !== null && kind !== "purchase_order" && kind !== "grn";
-                  return (
-                    <tr key={l.key} className="group">
-                      <td className="pt-3.5 text-xs tabular-nums text-muted-foreground">{idx + 1}</td>
+                  const cells: Record<string, ReactNode> = {
+                    "#": <td className="pt-3.5 text-xs tabular-nums text-muted-foreground">{idx + 1}</td>,
+                    item: (
                       <td>
                         <select
                           className="input min-w-56"
@@ -872,14 +1031,16 @@ export function DocForm({
                           </div>
                         )}
                       </td>
-                      {kind === "stock_adjustment" && (
+                    ),
+                    dir: kind === "stock_adjustment" && (
                         <td>
                           <select className="input" value={l.dir} onChange={(e) => patch(l.key, { dir: e.target.value as Line["dir"] })}>
                             <option value="add">+ Add</option>
                             <option value="remove">− Remove</option>
                           </select>
                         </td>
-                      )}
+                      ),
+                    ctn: (
                       <td>
                         <input
                           className="input min-w-16 text-right tabular-nums"
@@ -890,6 +1051,8 @@ export function DocForm({
                           onChange={(e) => patch(l.key, { ctn: e.target.value.replace(/\D/g, "") })}
                         />
                       </td>
+                    ),
+                    pcs: (
                       <td>
                         <input
                           className="input min-w-16 text-right tabular-nums"
@@ -899,7 +1062,8 @@ export function DocForm({
                           onChange={(e) => patch(l.key, { pcs: e.target.value.replace(/\D/g, "") })}
                         />
                       </td>
-                      {hasFree && (
+                    ),
+                    free: hasFree && (
                         <td>
                           <div className="flex gap-1">
                             <input
@@ -945,8 +1109,42 @@ export function DocForm({
                             </div>
                           )}
                         </td>
-                      )}
-                      {recv && (
+                      ),
+                    disc: hasDisc
+                      ? (
+                        <td>
+                          <input
+                            className="input w-16 min-w-16 text-right tabular-nums"
+                            inputMode="decimal"
+                            aria-label="Discount %"
+                            placeholder="0"
+                            disabled={!it}
+                            value={l.disc}
+                            onChange={(e) => patch(l.key, { disc: e.target.value.replace(/[^\d.]/g, "") })}
+                          />
+                          {discOf(l) > 0 && Number(l.rate) > 0 && (
+                            <div className="mt-1 text-right text-xs whitespace-nowrap text-muted-foreground">
+                              {fmtMoney(Number(l.rate) * (1 - discOf(l) / 100))}/pc
+                            </div>
+                          )}
+                        </td>
+                        )
+                      : isSale && p
+                        ? (
+                          <td>
+                            <input
+                            className="input w-16 min-w-16 text-right tabular-nums"
+                            inputMode="decimal"
+                            aria-label="Discount %"
+                            placeholder="0"
+                            disabled={!it}
+                            value={l.disc}
+                            onChange={(e) => patch(l.key, { disc: e.target.value.replace(/[^\d.]/g, "") })}
+                          />
+                          </td>
+                          )
+                        : null,
+                    rejected: recv && (
                         <td>
                           <input
                             className="input min-w-16 text-right tabular-nums"
@@ -956,9 +1154,9 @@ export function DocForm({
                             onChange={(e) => patch(l.key, { rejected: e.target.value.replace(/\D/g, "") })}
                           />
                         </td>
-                      )}
-                      {isSale && (
-                        <>
+                      ),
+                    batch: isSale
+                      ? (
                           <td>
                             {it?.has_batch && picksBatch ? (
                               <BatchPicker
@@ -976,9 +1174,55 @@ export function DocForm({
                               <span className="text-xs text-muted-foreground">{it?.has_batch ? "Soonest expiry" : "—"}</span>
                             )}
                           </td>
+                        )
+                      : recv || kind === "stock_adjustment"
+                        ? (
+                        <td>
+                          {it?.has_batch && (recv || l.dir === "add") ? (
+                            <div>
+                              <div className="flex gap-1">
+                                <input
+                                  className={`input w-28 ${tried && batchMissing(l).no ? "border-red-400 bg-red-50" : ""}`}
+                                  placeholder="Batch no. *"
+                                  aria-label="Batch number (required)"
+                                  aria-invalid={tried && batchMissing(l).no}
+                                  value={l.batchNo}
+                                  onChange={(e) => patch(l.key, { batchNo: e.target.value })}
+                                />
+                                <ExpiryInput
+                                  className="w-28"
+                                  aria-label="Expiry (required)"
+                                  invalid={tried && batchMissing(l).exp}
+                                  value={l.expiry}
+                                  onChange={(expiry) => patch(l.key, { expiry })}
+                                />
+                              </div>
+                              <div className={`mt-1 text-xs ${tried && (batchMissing(l).no || batchMissing(l).exp) ? "font-medium text-red-600" : "text-muted-foreground"}`}>
+                                {tried && (batchMissing(l).no || batchMissing(l).exp) ? "Batch no. and expiry are required" : null}
+                              </div>
+                            </div>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">{it?.has_batch ? "auto (first expiry)" : "—"}</span>
+                          )}
+                        </td>
+                          )
+                        : poBatchCol
+                          ? (
+                        <td className="pt-3 text-xs text-muted-foreground">
+                          {it?.has_batch ? (
+                            "On GRN"
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                            )
+                          : null,
+                    expiry: isSale ? (
                           <td className="whitespace-nowrap pt-3.5 text-sm tabular-nums">
-                            {pickedBatch?.expiry_date ?? <span className="text-muted-foreground/50">—</span>}
+                            {fmtExpiry(pickedBatch?.expiry_date) || <span className="text-muted-foreground/50">—</span>}
                           </td>
+                    ) : null,
+                    bonus: isSale ? (
                           <td>
                             <input
                               className="input min-w-16 border-emerald-200 bg-emerald-50/40 text-right tabular-nums"
@@ -991,9 +1235,8 @@ export function DocForm({
                             />
                             <div className="mt-1 text-right text-xs text-muted-foreground">pcs</div>
                           </td>
-                        </>
-                      )}
-                      {(showRate || kind === "stock_adjustment") && (
+                    ) : null,
+                    rate: (showRate || kind === "stock_adjustment") && (
                         <td>
                           <input
                             className="input min-w-24 text-right tabular-nums"
@@ -1007,21 +1250,9 @@ export function DocForm({
                             <div className="mt-1 text-right text-xs text-muted-foreground">{fmtMoney(Number(l.rate) * it.pcs_per_carton)}/ctn</div>
                           )}
                         </td>
-                      )}
-                      {isSale && p && (
-                        <>
-                          <td>
-                            <input
-                            className="input w-16 min-w-16 text-right tabular-nums"
-                            inputMode="decimal"
-                            aria-label="Discount %"
-                            placeholder="0"
-                            disabled={!it}
-                            value={l.disc}
-                            onChange={(e) => patch(l.key, { disc: e.target.value.replace(/[^\d.]/g, "") })}
-                          />
-                          </td>
-                          <td className="num whitespace-nowrap pt-3.5 tabular-nums">{it ? fmtMoney(p.netRate) : <span className="text-muted-foreground/50">—</span>}</td>
+                      ),
+                    net_rate: isSale && p ? <td className="num whitespace-nowrap pt-3.5 tabular-nums">{it ? fmtMoney(p.netRate) : <span className="text-muted-foreground/50">—</span>}</td> : null,
+                    tax: isSale && p ? (
                           <td>
                             <input
                             className="input w-16 min-w-16 text-right tabular-nums"
@@ -1034,6 +1265,8 @@ export function DocForm({
                           />
                             {p.tax > 0 && <div className="mt-1 text-right text-xs text-muted-foreground">{fmtMoney(p.tax)}</div>}
                           </td>
+                    ) : null,
+                    awh: isSale && p ? (
                           <td>
                             <input
                             className="input w-16 min-w-16 text-right tabular-nums"
@@ -1046,56 +1279,16 @@ export function DocForm({
                           />
                             {p.awh > 0 && <div className="mt-1 text-right text-xs text-muted-foreground">{fmtMoney(p.awh)}</div>}
                           </td>
-                        </>
-                      )}
-                      {(recv || kind === "stock_adjustment") && (
-                        <td>
-                          {it?.has_batch && (recv || l.dir === "add") ? (
-                            <div>
-                              <div className="flex gap-1">
-                                <input
-                                  className={`input w-28 ${tried && batchMissing(l).no ? "border-red-400 bg-red-50" : ""}`}
-                                  placeholder="Batch no. *"
-                                  aria-label="Batch number (required)"
-                                  aria-invalid={tried && batchMissing(l).no}
-                                  value={l.batchNo}
-                                  onChange={(e) => patch(l.key, { batchNo: e.target.value })}
-                                />
-                                <input
-                                  type="date"
-                                  className={`input w-36 ${tried && batchMissing(l).exp ? "border-red-400 bg-red-50" : ""}`}
-                                  aria-label="Expiry date (required)"
-                                  aria-invalid={tried && batchMissing(l).exp}
-                                  value={l.expiry}
-                                  onChange={(e) => patch(l.key, { expiry: e.target.value })}
-                                />
-                              </div>
-                              <div className={`mt-1 text-xs ${tried && (batchMissing(l).no || batchMissing(l).exp) ? "font-medium text-red-600" : "text-muted-foreground"}`}>
-                                {tried && (batchMissing(l).no || batchMissing(l).exp) ? "Batch no. and expiry are required" : null}
-                              </div>
-                            </div>
-                          ) : (
-                            <span className="text-xs text-muted-foreground">{it?.has_batch ? "auto (first expiry)" : "—"}</span>
-                          )}
-                        </td>
-                      )}
-                      {poBatchCol && (
-                        <td className="pt-3 text-xs text-muted-foreground">
-                          {it?.has_batch ? (
-                            "On GRN"
-                          ) : (
-                            "—"
-                          )}
-                        </td>
-                      )}
-                      {kind === "sales_return" && (
+                    ) : null,
+                    condition: kind === "sales_return" && (
                         <td>
                           <select className="input" value={l.condition} onChange={(e) => patch(l.key, { condition: e.target.value as Line["condition"] })}>
                             <option value="good">Good (back to stock)</option>
                             <option value="damaged">Damaged (credit only)</option>
                           </select>
                         </td>
-                      )}
+                      ),
+                    qty: (
                       <td className={`num whitespace-nowrap pt-3.5 ${short ? "font-semibold text-red-600" : "text-foreground"}`}>
                         {isSale ? (
                           outOf(l) ? (
@@ -1131,13 +1324,19 @@ export function DocForm({
                           ))}
                         {short && <div className="text-xs font-normal">{kind === "sales_order" ? "invoice waits for stock" : "not enough stock"}</div>}
                       </td>
-                      {showRate && (
+                    ),
+                    amount: showRate ? (
                         <td className="num whitespace-nowrap pt-3.5 font-medium">
                           {amountOf(l) ? fmtMoney(amountOf(l)) : <span className="text-muted-foreground/50">—</span>}
                           {freeOf(l) > 0 && !freeTooMany(l) && <div className="text-xs font-normal text-muted-foreground">for {qtyText(l, paidOf(l))} paid only</div>}
+                          {lc?.customs.filter((c) => c.amount && c.role !== "commission").map((c) => (
+                            <div key={c.id} className="text-xs font-normal whitespace-nowrap text-muted-foreground">
+                              {c.role === "discount" ? "−" : "+"} {c.label} {fmtMoney(c.amount)}
+                            </div>
+                          ))}
                         </td>
-                      )}
-                      {!cfg.fixed && (
+                    ) : null,
+                    remove: !cfg.fixed && (
                         <td className="pt-3">
                           <button
                             type="button"
@@ -1149,7 +1348,12 @@ export function DocForm({
                             <XIcon className="size-4" />
                           </button>
                         </td>
-                      )}
+                      ),
+                  };
+                  for (const fl of shownLineFields) cells[fieldColKey(fl.id)] = <td key={fl.id}>{customCell(l, fl, lc)}</td>;
+                  return (
+                    <tr key={l.key} className="group">
+                      {colOrder.map((k) => (cells[k] ? <Fragment key={k}>{cells[k]}</Fragment> : null))}
                     </tr>
                   );
                 })}
@@ -1160,7 +1364,7 @@ export function DocForm({
             <button
               type="button"
               className="flex w-full items-center gap-1.5 rounded-b-xl border-t border-dashed px-4 py-2.5 text-left text-sm font-medium text-primary transition-colors hover:bg-accent"
-              onClick={() => setLines((ls) => [...ls, blankLine()])}
+              onClick={() => setLines((ls) => [...ls, fresh()])}
             >
               <PlusIcon className="size-4" /> Add another item
             </button>
@@ -1213,6 +1417,18 @@ export function DocForm({
                     <span className="ml-1 font-semibold text-foreground">= {totalPcs + totalFree} pcs</span>
                   </>
                 )}
+              </span>
+            )}
+            {showRate && headCalc.customs.some((c) => c.amount) && (
+              <span className="tabular-nums">
+                Subtotal {fmtMoney(subtotal)}
+                {headCalc.customs
+                  .filter((c) => c.amount)
+                  .map((c) => (
+                    <span key={c.id} className="ml-2">
+                      {c.role === "discount" ? "−" : "+"} {c.label} {fmtMoney(c.amount)}
+                    </span>
+                  ))}
               </span>
             )}
             {showRate && (
@@ -1390,4 +1606,44 @@ function BatchPicker({
 
 function Chip({ children, tone = "gray" }: { children: ReactNode; tone?: keyof typeof CHIP }) {
   return <span className={`rounded-md px-1.5 py-0.5 font-medium ${CHIP[tone]}`}>{children}</span>;
+}
+
+/** Input for one custom column value, by its type. */
+function FieldInput({ field, value, disabled, invalid, onChange }: { field: DocField; value: string | boolean; disabled?: boolean; invalid?: boolean; onChange: (v: string | boolean) => void }) {
+  const cls = `input min-w-24 ${invalid ? "border-red-400 bg-red-50" : ""}`;
+  switch (field.type) {
+    case "bool":
+      return (
+        <label className="flex h-9 items-center">
+          <Checkbox aria-label={field.label} disabled={disabled} checked={value === true} onCheckedChange={(c) => onChange(c === true)} />
+        </label>
+      );
+    case "select":
+      return (
+        <select className={cls} aria-label={field.label} disabled={disabled} value={String(value)} onChange={(e) => onChange(e.target.value)}>
+          <option value="">—</option>
+          {(field.config.options ?? []).map((o) => (
+            <option key={o} value={o}>
+              {o}
+            </option>
+          ))}
+        </select>
+      );
+    case "date":
+      return <input type="date" className={cls} aria-label={field.label} disabled={disabled} value={String(value)} onChange={(e) => onChange(e.target.value)} />;
+    case "text":
+      return <input className={cls} aria-label={field.label} disabled={disabled} maxLength={200} value={String(value)} onChange={(e) => onChange(e.target.value)} />;
+    default:
+      return (
+        <input
+          className={`${cls} w-24 text-right tabular-nums`}
+          inputMode={field.type === "int" ? "numeric" : "decimal"}
+          aria-label={field.label}
+          placeholder="0"
+          disabled={disabled}
+          value={String(value)}
+          onChange={(e) => onChange(e.target.value.replace(field.type === "int" ? /[^\d]/g : /[^\d.\-]/g, ""))}
+        />
+      );
+  }
 }

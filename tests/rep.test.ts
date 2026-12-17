@@ -5,7 +5,7 @@ import { createRepOrderAction } from "@/app/rep-actions";
 import { authDb, db, setTenantOverride } from "@/db";
 import { activityLog, distributors, salesOrders, soLines } from "@/db/schema";
 import { repMayVisit } from "@/lib/roles";
-import { latestActivity } from "@/server/activity";
+import { activityAfter, latestActivity } from "@/server/activity";
 import { repDashboard, repFormOptions, repOrder, repOrders, repShops } from "@/server/rep";
 import { saveCustomer, saveSalesperson, saveTerritory } from "@/server/masters";
 import { closeDb, makeUser, resetDb, seedBasics, tokenFor } from "./helpers";
@@ -26,6 +26,8 @@ let zed: { id: number };
 let zedShop: { id: number };
 let adminToken: string;
 let repToken: string;
+let adminId: number;
+let repId: number;
 
 /** A fresh GPS reading in Lahore. */
 const here = (over: Record<string, unknown> = {}) => ({ type: "gps", lat: 31.520412, lng: 74.358749, accuracy: 15, capturedAt: Date.now(), ...over });
@@ -40,8 +42,10 @@ beforeEach(async () => {
   zed = await saveSalesperson({ name: "Zed", role: "salesperson", territoryIds: [karachi.id] });
   zedShop = await saveCustomer({ ...shopData, name: "Zed's Shop", territoryId: karachi.id, creditLimit: 100000, creditDays: 7 });
   const [d] = await authDb.select().from(distributors);
-  adminToken = await tokenFor((await makeUser(d.id)).id);
-  repToken = await tokenFor((await makeUser(d.id, { role: "salesperson", name: "Ali Khan", salespersonId: s.ali.id })).id);
+  adminId = (await makeUser(d.id)).id;
+  adminToken = await tokenFor(adminId);
+  repId = (await makeUser(d.id, { role: "salesperson", name: "Ali Khan", salespersonId: s.ali.id })).id;
+  repToken = await tokenFor(repId);
   jar.token = repToken;
   setTenantOverride(null);
 });
@@ -64,6 +68,15 @@ describe("salesperson books an order", () => {
     expect(feed.unread).toBe(1);
     expect(feed.items[0]).toMatchObject({ actor: "Ali Khan", action: "submitted", entityKind: "sales_order", ref: so.no });
     expect(feed.items[0].note).toMatch(/salesperson/i);
+  });
+
+  it("shows up in the admin's live feed, but not in the salesperson's own", async () => {
+    await createRepOrderAction({ location: here(), customerId: String(s.shop.id), lines: lines(12) });
+    const [row] = await db.select().from(activityLog);
+    expect(row.actorId).toBe(repId);
+    expect(await activityAfter(0, adminId)).toMatchObject([{ actor: "Ali Khan", action: "submitted", entityKind: "sales_order" }]);
+    expect(await activityAfter(0, repId)).toHaveLength(0);
+    expect(await activityAfter(row.id, adminId)).toHaveLength(0);
   });
 
   it("refuses another salesperson's shop, and nothing is saved", async () => {

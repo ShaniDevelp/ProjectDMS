@@ -210,8 +210,8 @@ export async function repShops(sp: number) {
 export async function repFormOptions(sp: number, me: { name: string }) {
   const [all, customers] = await Promise.all([
     formOptions(),
-    q<{ id: number; name: string; credit_limit: string | null; credit_days: number; balance: string; awh_pct: string }>(
-      sql`SELECT c.id, c.name, c.credit_limit, c.credit_days, c.awh_pct,
+    q<{ id: number; name: string; credit_limit: string | null; credit_days: number; balance: string; awh_pct: string; customer_type: string | null }>(
+      sql`SELECT c.id, c.name, c.credit_limit, c.credit_days, c.awh_pct, c.customer_type,
             (SELECT coalesce(sum(amount), 0) FROM party_ledger WHERE party_type = 'customer' AND party_id = c.id) AS balance
           FROM customers c WHERE NOT c.blocked AND ${coversShop(sp)} ORDER BY c.name`,
     ),
@@ -222,6 +222,7 @@ export async function repFormOptions(sp: number, me: { name: string }) {
       id: c.id,
       name: c.name,
       awh_pct: n(c.awh_pct),
+      customer_type: c.customer_type,
       salesperson_id: sp,
       credit_limit: c.credit_limit === null ? null : n(c.credit_limit),
       credit_days: Number(c.credit_days),

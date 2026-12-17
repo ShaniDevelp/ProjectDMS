@@ -9,7 +9,9 @@ import { docHref, fmtMoney, fmtQty } from "@/lib/docs-meta";
 import { toast } from "@/lib/toast";
 import type { FormOptions } from "@/server/queries";
 import { PendingAttachments, uploadFiles } from "./Attachments";
+import { ExpiryInput } from "./ExpiryInput";
 import { MasterForm } from "./MasterForm";
+import { fmtExpiry } from "@/lib/expiry";
 import { Modal } from "./Modal";
 
 type Reason = "opening" | "damage" | "expiry" | "other";
@@ -341,14 +343,8 @@ export function StockAdjustForm({ options, initial }: { options: FormOptions; in
                               />
                             </div>
                             <div>
-                              <label className="label">Expiry date *</label>
-                              <input
-                                type="date"
-                                className={`input ${tried && !l.expiry ? "border-red-400 bg-red-50" : ""}`}
-                                aria-invalid={tried && !l.expiry}
-                                value={l.expiry}
-                                onChange={(e) => patch(l.key, { expiry: e.target.value })}
-                              />
+                              <label className="label">Expiry *</label>
+                              <ExpiryInput invalid={tried && !l.expiry} value={l.expiry} onChange={(expiry) => patch(l.key, { expiry })} />
                             </div>
                           </div>
                         )}
@@ -359,7 +355,7 @@ export function StockAdjustForm({ options, initial }: { options: FormOptions; in
                               <option value="">Automatic — earliest expiry first</option>
                               {bs.map((b) => (
                                 <option key={b.id} value={b.id}>
-                                  {b.batch_no} · {b.expiry_date ?? "no expiry"} · {fmtQty(b.qty, it.pcs_per_carton)}
+                                  {b.batch_no} · {fmtExpiry(b.expiry_date) || "no expiry"} · {fmtQty(b.qty, it.pcs_per_carton)}
                                   {b.days_left !== null && b.days_left < 0 ? " · EXPIRED" : ""}
                                 </option>
                               ))}

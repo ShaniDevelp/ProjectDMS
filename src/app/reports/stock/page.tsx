@@ -15,6 +15,7 @@ import {
 import { FilterField, KpiGrid, ReportEmpty, ReportFilters, ReportLink, ReportSection, ReportTable } from "@/components/ReportKit";
 import { Badge, Money, PageHeader, Pager, paginate, Summary, TabLink } from "@/components/ui";
 import { fmtMoney, fmtQty } from "@/lib/docs-meta";
+import { fmtExpiry } from "@/lib/expiry";
 import { stockReport } from "@/server/queries";
 
 const n = (v: unknown) => Number(v ?? 0);
@@ -369,7 +370,7 @@ export default async function StockPage({ searchParams }: PageProps<"/reports/st
                       {empty ? "—" : s(b.warehouse)}
                     </td>
                     <td className="font-mono text-xs">{s(b.batch_no)}</td>
-                    <td className="whitespace-nowrap">{b.expiry_date ? fmtDate(s(b.expiry_date)) : "—"}</td>
+                    <td className="whitespace-nowrap">{b.expiry_date ? fmtExpiry(s(b.expiry_date)) : "—"}</td>
                     <td className="num whitespace-nowrap">{empty ? "0" : fmtQty(n(b.qty), n(b.pcs_per_carton))}</td>
                     <td>
                       <Badge label={label} tone={tone} />
@@ -398,9 +399,3 @@ export default async function StockPage({ searchParams }: PageProps<"/reports/st
   );
 }
 
-/** "2026-12-05" → "5 Dec 2026" */
-function fmtDate(iso: string) {
-  const [y, m, d] = iso.split("-").map(Number);
-  if (!y || !m || !d) return iso;
-  return `${d} ${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][m - 1]} ${y}`;
-}

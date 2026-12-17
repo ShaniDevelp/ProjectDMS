@@ -1,5 +1,7 @@
 import { BayyanMark } from "@/components/BayyanLogo";
+import { fmtValue, type ChargeSnap, type CustomValues } from "@/lib/doc-fields";
 import type { BusinessProfile } from "@/server/business";
+import type { PrintCol } from "./InvoicePrint";
 
 type Line = {
   item: string;
@@ -13,7 +15,11 @@ type Line = {
   free: number;
   rejected: number;
   rate: number;
+  /** Supplier's discount %. */
+  disc: number;
   amount: number;
+  custom: CustomValues;
+  charges: ChargeSnap[];
 };
 
 export type GrnPrintData = {
@@ -29,6 +35,10 @@ export type GrnPrintData = {
   supplierRef: string | null;
   remarks: string | null;
   lines: Line[];
+  columns: PrintCol[];
+  headFields: { label: string; value: string }[];
+  headCharges: ChargeSnap[];
+  subtotal: number;
   total: number;
 };
 
@@ -66,7 +76,40 @@ export function GrnPrint({ d }: { d: GrnPrintData }) {
   const pad = Math.max(0, MIN_ROWS - d.lines.length);
   const hasFree = d.lines.some((l) => l.free > 0);
   const hasRejected = d.lines.some((l) => l.rejected > 0);
-  const cols = 7 + (hasFree ? 1 : 0) + (hasRejected ? 1 : 0);
+  const hasDisc = d.lines.some((l) => l.disc > 0);
+  // Free / Rejected / Disc only print when used.
+  const columns = d.columns.filter((c) => (c.key !== "free" || hasFree) && (c.key !== "rejected" || hasRejected) && (c.key !== "disc" || hasDisc));
+  const cell = (c: PrintCol, l: Line, i: number): [string, string] => {
+    if (c.field) {
+      const v = l.custom[String(c.field.id)];
+      const ch = l.charges.find((x) => x.id === c.field!.id);
+      return [v !== undefined && v !== null && v !== "" ? fmtValue(c.field, v) : ch ? amt(ch.amount) : "", c.field.type === "text" ? "text-left" : "text-right"];
+    }
+    switch (c.key) {
+      case "sr": return [String(i + 1), "text-center"];
+      case "item": return [l.item, "text-left"];
+      case "batch": return [l.batchNo ?? "", "text-center"];
+      case "expiry": return [l.expiry ?? "", "text-center"];
+      case "received": return [qtyText(l.qty, l.ppc), "text-center"];
+      case "free": return [qtyText(l.free, l.ppc), "text-center"];
+      case "rejected": return [qtyText(l.rejected, l.ppc), "text-center"];
+      case "rate": return [amt(l.rate), "text-right"];
+      case "disc": return [l.disc ? `${l.disc}%` : "", "text-center"];
+      case "amount": return [amt(l.amount), "text-right font-semibold"];
+      default: return ["", ""];
+    }
+  };
+  const total = (c: PrintCol): string => {
+    if (c.field) return c.field.role !== "info" ? amt(d.lines.reduce((t, l) => t + (l.charges.find((x) => x.id === c.field!.id)?.amount ?? 0), 0)) : "";
+    switch (c.key) {
+      case "item": return "Total";
+      case "received": return `${sum((l) => l.qty)} pcs`;
+      case "free": return `${sum((l) => l.free)} pcs`;
+      case "rejected": return `${sum((l) => l.rejected)} pcs`;
+      case "amount": return amt(d.subtotal);
+      default: return "";
+    }
+  };
   const th = "border border-slate-500 px-1 py-1 font-semibold leading-tight";
   const td = "border-x border-slate-400 px-1 py-[3px] tabular-nums";
   const sum = (f: (l: Line) => number) => d.lines.reduce((t, l) => t + f(l), 0);
@@ -112,54 +155,75 @@ export function GrnPrint({ d }: { d: GrnPrintData }) {
         </dl>
       )}
 
+      {d.headFields.length > 0 && (
+        <dl className="mt-1 grid grid-cols-3 gap-x-4 gap-y-0.5">
+          {d.headFields.map((h) => (
+            <Field key={h.label} label={h.label} value={h.value} />
+          ))}
+        </dl>
+      )}
+
       <table className="mt-3 w-full border-collapse border border-slate-500 text-[10px]">
         <thead className="bg-slate-100 [print-color-adjust:exact]">
           <tr>
-            <th className={`${th} w-7`}>Sr.NO</th>
-            <th className={`${th} text-left`}>Item Name</th>
-            <th className={th}>Batch No.</th>
-            <th className={th}>Expiry Date</th>
-            <th className={th}>Received</th>
-            {hasFree && <th className={th}>Free</th>}
-            {hasRejected && <th className={th}>Rejected</th>}
-            <th className={th}>Rate / pc</th>
-            <th className={th}>Amount</th>
+            {columns.map((c) => (
+              <th key={c.key} className={`${th} ${c.key === "sr" ? "w-7" : ""} ${c.key === "item" ? "text-left" : ""}`}>
+                {c.label}
+              </th>
+            ))}
           </tr>
         </thead>
         <tbody>
           {d.lines.map((l, i) => (
             <tr key={i} className="border-b border-slate-300 [break-inside:avoid]">
-              <td className={`${td} text-center`}>{i + 1}</td>
-              <td className={`${td} text-left`}>{l.item}</td>
-              <td className={`${td} text-center`}>{l.batchNo ?? ""}</td>
-              <td className={`${td} text-center`}>{l.expiry ?? ""}</td>
-              <td className={`${td} text-center`}>{qtyText(l.qty, l.ppc)}</td>
-              {hasFree && <td className={`${td} text-center`}>{qtyText(l.free, l.ppc)}</td>}
-              {hasRejected && <td className={`${td} text-center`}>{qtyText(l.rejected, l.ppc)}</td>}
-              <td className={`${td} text-right`}>{amt(l.rate)}</td>
-              <td className={`${td} text-right font-semibold`}>{amt(l.amount)}</td>
+              {columns.map((c) => {
+                const [v, cls] = cell(c, l, i);
+                return (
+                  <td key={c.key} className={`${td} ${cls}`}>
+                    {v}
+                  </td>
+                );
+              })}
             </tr>
           ))}
           {Array.from({ length: pad }, (_, i) => (
             <tr key={`pad${i}`} className="h-[17px] border-b border-slate-300">
-              <td className={`${td} text-center text-slate-500`}>{d.lines.length + i + 1}</td>
-              {Array.from({ length: cols - 1 }, (_, j) => (
-                <td key={j} className={td} />
+              {columns.map((c, j) => (
+                <td key={j} className={`${td} ${c.key === "sr" ? "text-center text-slate-500" : ""}`}>
+                  {c.key === "sr" ? d.lines.length + i + 1 : ""}
+                </td>
               ))}
             </tr>
           ))}
         </tbody>
         <tfoot>
           <tr className="border-t-2 border-slate-600 bg-slate-100 font-bold [print-color-adjust:exact]">
-            <td colSpan={4} className="px-1 py-1 text-right">
-              Total
-            </td>
-            <td className="px-1 py-1 text-center tabular-nums">{sum((l) => l.qty)} pcs</td>
-            {hasFree && <td className="px-1 py-1 text-center tabular-nums">{sum((l) => l.free)} pcs</td>}
-            {hasRejected && <td className="px-1 py-1 text-center tabular-nums">{sum((l) => l.rejected)} pcs</td>}
-            <td />
-            <td className="px-1 py-1 text-right text-[11px] tabular-nums">{amt(d.total)}</td>
+            {columns.map((c) => (
+              <td key={c.key} className={`px-1 py-1 tabular-nums ${c.key === "item" ? "text-right" : c.key === "amount" ? "text-right text-[11px]" : "text-center"}`}>
+                {total(c)}
+              </td>
+            ))}
           </tr>
+          {d.headCharges.map((c) => (
+            <tr key={c.id}>
+              <td colSpan={columns.length - 1} className="px-1 py-0.5 text-right">
+                {c.label}
+                {c.pct !== null ? ` (${c.pct}%)` : ""}
+              </td>
+              <td className="px-1 py-0.5 text-right tabular-nums">
+                {c.role === "discount" ? "−" : ""}
+                {amt(c.amount)}
+              </td>
+            </tr>
+          ))}
+          {d.headCharges.length > 0 && (
+            <tr className="font-bold">
+              <td colSpan={columns.length - 1} className="px-1 py-1 text-right">
+                Grand Total
+              </td>
+              <td className="px-1 py-1 text-right text-[11px] tabular-nums">{amt(d.total)}</td>
+            </tr>
+          )}
         </tfoot>
       </table>
 

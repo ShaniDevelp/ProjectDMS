@@ -7,6 +7,7 @@ import { DOC_META, docHref, isDocKind } from "@/lib/docs-meta";
 import { requireAdmin } from "@/server/auth/dal";
 import { collectorSalespersonId } from "@/server/collector";
 import { deliveryMen } from "@/server/delivery";
+import { docSetup } from "@/server/doc-fields";
 import { formOptions, lastSupplierOf, prefill } from "@/server/queries";
 
 export default async function NewDocPage({ params, searchParams }: PageProps<"/docs/[kind]/new">) {
@@ -14,7 +15,7 @@ export default async function NewDocPage({ params, searchParams }: PageProps<"/d
   if (!isDocKind(kind)) notFound();
   const sp = await searchParams;
   const from = Number(sp.from) || null;
-  const [allOptions, pre] = await Promise.all([formOptions(), from ? prefill(kind, from) : Promise.resolve(null)]);
+  const [allOptions, pre, setup] = await Promise.all([formOptions(), from ? prefill(kind, from) : Promise.resolve(null), docSetup(kind)]);
   let options = allOptions;
   if (kind === "receipt") {
     // "Collected by" lists the delivery men only.
@@ -75,7 +76,7 @@ export default async function NewDocPage({ params, searchParams }: PageProps<"/d
         title={`New ${meta.title}`}
         subtitle={pre ? `From ${String(pre.header.sourceNo)}` : undefined}
       />
-      <DocForm kind={kind} options={options} prefill={pre} defaults={{
+      <DocForm kind={kind} options={options} prefill={pre} setup={setup} defaults={{
           customerId: typeof sp.customer === "string" ? sp.customer : undefined,
           supplierId,
           lines: addLines,

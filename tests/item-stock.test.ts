@@ -116,7 +116,7 @@ describe("purchase order with Receive goods", () => {
     expect(g!.head.po_id).toBe(po.id);
     expect(g!.head.supplier_ref).toBe("CH-77");
     expect(g!.lines.map((l) => [Number(l.qty), Number(l.rejected_qty), Number(l.free_qty)])).toEqual([[8, 1, 0], [24, 0, 2]]);
-    expect(String(g!.lines[0].batch)).toMatch(/OIL-9 \(exp 2029-06-30\)/);
+    expect(String(g!.lines[0].batch)).toMatch(/OIL-9 \(exp 06\/2029\)/);
     expect(await qty(s.oil.id)).toBe(8);
     expect(await qty(s.tea.id)).toBe(26);
     const p = await getDoc("purchase_order", po.id);
@@ -125,7 +125,31 @@ describe("purchase order with Receive goods", () => {
     const { createPurchaseBill } = await import("@/server/purchasing");
     const bill = await createPurchaseBill({ grnId: grn.id, supplierId: s.supplier.id, lines: g!.lines.map((l) => ({ grnLineId: l.id, qty: l.qty, rate: l.rate })) });
     const b = await getDoc("purchase_bill", bill.id);
-    expect(String(b!.lines[0].batch)).toMatch(/OIL-9 \(exp 2029-06-30\)/);
+    expect(String(b!.lines[0].batch)).toMatch(/OIL-9 \(exp 06\/2029\)/);
+  });
+
+  it("supplier discount lowers the order, receipt and bill amounts and the stock cost", async () => {
+    const { createPurchaseOrderReceived, submitGrn, createPurchaseBill } = await import("@/server/purchasing");
+    const { getDoc } = await import("@/server/queries");
+    const { po, grn } = await createPurchaseOrderReceived({
+      supplierId: s.supplier.id, warehouseId: s.godown.id,
+      lines: [{ itemId: s.tea.id, qty: 10, rate: 1000, discPct: 10 }],
+    });
+    await submitGrn(grn.id);
+    const p = await getDoc("purchase_order", po.id);
+    expect(Number(p!.head.total)).toBe(9000);
+    expect(Number(p!.lines[0].disc_pct)).toBe(10);
+    const g = await getDoc("grn", grn.id);
+    expect(Number(g!.head.total)).toBe(9000);
+    expect(Number(g!.lines[0].disc_pct)).toBe(10);
+    const [bal] = await db.select().from(stockBalances).where(and(eq(stockBalances.itemId, s.tea.id), eq(stockBalances.warehouseId, s.godown.id)));
+    expect(Number(bal.qty)).toBe(10);
+    expect(Number(bal.value) / Number(bal.qty)).toBeCloseTo(900);
+    const bill = await createPurchaseBill({ grnId: grn.id, supplierId: s.supplier.id, lines: [{ grnLineId: g!.lines[0].id, qty: 10, rate: 1000, discPct: 10 }] });
+    expect(Number(bill.total)).toBe(9000);
+    await expect(
+      createPurchaseOrderReceived({ supplierId: s.supplier.id, warehouseId: s.godown.id, lines: [{ itemId: s.tea.id, qty: 1, rate: 1, discPct: 120 }] }),
+    ).rejects.toThrow(/more than 100%/);
   });
 
   it("batch-tracked item without batch saves nothing", async () => {

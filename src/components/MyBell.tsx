@@ -5,14 +5,16 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { markMyNotificationsReadAction } from "@/app/notify-actions";
+import { SoundToggle } from "@/components/SoundToggle";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { timeAgo } from "@/lib/activity-meta";
+import { chime, unlockSound } from "@/lib/chime";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import type { MyNotification } from "@/server/notify";
 
 type Data = { unread: number; items: MyNotification[] };
-const POLL_MS = 15000;
+const POLL_MS = 5000;
 
 /**
  * Bell for salespeople and delivery men: their own notifications (e.g. "New delivery assigned to you").
@@ -42,7 +44,8 @@ export function MyBell() {
             duration: 8000,
             action: n.href ? { label: "Open", onClick: () => router.push(n.href!) } : undefined,
           });
-          navigator.vibrate?.(200);
+          chime();
+          router.refresh();
           if ("Notification" in window && Notification.permission === "granted") {
             try {
               new Notification(n.title, { body: n.body ?? undefined, tag: `dms-${n.id}` });
@@ -66,8 +69,11 @@ export function MyBell() {
     const tick = () => document.visibilityState === "visible" && void load();
     const id = setInterval(tick, POLL_MS);
     document.addEventListener("visibilitychange", tick);
+    const unlock = unlockSound();
     return () => {
       clearInterval(id);
+      window.removeEventListener("pointerdown", unlock);
+      window.removeEventListener("keydown", unlock);
       document.removeEventListener("visibilitychange", tick);
     };
   }, [load]);
@@ -102,9 +108,12 @@ export function MyBell() {
       </PopoverTrigger>
 
       <PopoverContent align="end" sideOffset={8} collisionPadding={12} className="w-[calc(100vw-1.5rem)] overflow-hidden p-0 sm:w-80">
-        <div className="border-b px-3 py-2.5 text-sm font-semibold text-foreground">Notifications</div>
+        <div className="flex items-center justify-between border-b py-1.5 pr-1.5 pl-3 text-sm font-semibold text-foreground">
+          Notifications
+          <SoundToggle />
+        </div>
         {!data || data.items.length === 0 ? (
-          <p className="px-3 py-6 text-center text-sm text-muted-foreground">Nothing yet. New work shows up here.</p>
+          <p className="px-3 py-6 text-center text-sm text-muted-foreground">Nothing yet.</p>
         ) : (
           <ul className="max-h-[60vh] divide-y overflow-y-auto">
             {data.items.map((n) => {

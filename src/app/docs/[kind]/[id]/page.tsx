@@ -12,7 +12,8 @@ import { INVOICE_DELIVERY } from "@/lib/delivery-meta";
 import { QtyBreakdown, freeTotalsText } from "@/components/QtyBreakdown";
 import { DOC_META, docHref, fmtMoney, fmtQty, rateLabel, type DocKind } from "@/lib/docs-meta";
 import { listAttachments } from "@/server/attachments";
-import { priceLine } from "@/lib/pricing";
+import { calcLine, fmtValue, isFieldDocKind, resolveColumns, type ChargeSnap, type CustomValues } from "@/lib/doc-fields";
+import { docSetup } from "@/server/doc-fields";
 import { InvoiceLayoutButton } from "@/components/InvoiceLayoutButton";
 import { InvoicePrint, type InvoicePrintData } from "@/components/InvoicePrint";
 import { GrnPrint } from "@/components/GrnPrint";
@@ -79,6 +80,14 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
   const isSale = k === "sales_order" || k === "sales_invoice";
   const hasBatchCol = k === "grn" || k === "purchase_order" || k === "purchase_bill" || k === "sales_order" || k === "sales_invoice" || k === "stock_transfer" || k === "stock_adjustment";
   const totalAmount = lines.reduce((s, l) => s + n(l.amount), 0);
+  // Custom columns: the ones on the screen layout, plus any (e.g. archived) that this document has values for.
+  const setup = await docSetup(k);
+  const headValues = (head.custom ?? {}) as CustomValues;
+  const headCharges = (head.charges ?? []) as ChargeSnap[];
+  const lineHas = (id: number) => lines.some((l) => String(id) in ((l.custom ?? {}) as CustomValues) || ((l.charges ?? []) as ChargeSnap[]).some((c) => c.id === id));
+  const shownIds = new Set(isFieldDocKind(k) ? resolveColumns(k, "screen", setup.layout, setup.fields).filter((c) => c.show && c.field).map((c) => c.field!.id) : []);
+  const customCols = setup.fields.filter((f) => f.scope === "line" && (shownIds.has(f.id) || lineHas(f.id)) && (f.active || lineHas(f.id)));
+  const headFields = setup.fields.filter((f) => f.scope === "header" && (String(f.id) in headValues || headCharges.some((c) => c.id === f.id)));
   // Supplier scheme: free pieces on PO / GRN lines.
   const hasFreeCol = (k === "purchase_order" || k === "grn") && lines.some((l) => n(l.free_qty) > 0);
   const totalFree = lines.reduce((s, l) => s + n(l.free_qty), 0);
@@ -203,6 +212,16 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
           {head.supplier_ref ? <Field label="Challan no.">{String(head.supplier_ref)}</Field> : null}
           {head.reason && k === "sales_return" ? <Field label="Reason">{String(head.reason)}</Field> : null}
           {head.remarks ? <Field label="Remarks">{String(head.remarks)}</Field> : null}
+          {headFields.map((f) => {
+            const v = headValues[String(f.id)];
+            const c = headCharges.find((x) => x.id === f.id);
+            return (
+              <Field key={f.id} label={f.label}>
+                {v !== undefined && v !== null && v !== "" ? fmtValue(f, v) : "—"}
+                {c && c.amount !== 0 && f.type === "percent" ? <span className="ml-1 text-xs text-muted-foreground">({fmtMoney(c.amount)})</span> : null}
+              </Field>
+            );
+          })}
           {k === "sales_order" && head.loc_type ? (
             <Field label="Location">
               <OrderLocationView loc={head} />
@@ -242,6 +261,11 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
                   {showPending && <th className="num">{pendLabel}</th>}
                   {hasBatchCol && <th>Batch / expiry</th>}
                   {k === "sales_return" && <th>Condition</th>}
+                  {customCols.map((f) => (
+                    <th key={f.id} className={f.type === "text" || f.type === "select" ? "" : "num whitespace-nowrap"}>
+                      {f.label}
+                    </th>
+                  ))}
                   {isSale ? (
                     <>
                       <th className="num">Bonus</th>
@@ -265,8 +289,15 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
                   const pct = qty ? Math.min(100, Math.round((done / qty) * 100)) : 0;
                   const pending = Math.max(0, qty - done);
                   const free = hasFreeCol ? n(l.free_qty) : 0;
+                  const lcustom = (l.custom ?? {}) as CustomValues;
+                  const lcharges = (l.charges ?? []) as ChargeSnap[];
                   const sp = isSale
-                    ? priceLine({ qty, tp: n(l.tp), discPct: n(l.disc_pct), taxPct: n(l.tax_pct), awhPct: n(l.awh_pct), bonus: n(l.bonus_qty) })
+                    ? calcLine(
+                        { qty, rate: n(l.tp), discPct: n(l.disc_pct), taxPct: n(l.tax_pct), awhPct: n(l.awh_pct), bonus: n(l.bonus_qty), sales: true },
+                        setup.fields,
+                        lcustom,
+                        { fixed: lcharges },
+                      )
                     : null;
                   const pctText = (v: number, amt: number) => (v ? `${amt ? fmtMoney(amt) : ""} (${v}%)` : "—");
                   return (
@@ -313,6 +344,16 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
                       )}
                       {hasBatchCol && <td className="text-xs text-muted-foreground">{l.batch ? String(l.batch) : l.has_batch && isSale ? "Auto (soonest expiry)" : ""}</td>}
                       {k === "sales_return" && <td className="capitalize">{String(l.condition)}</td>}
+                      {customCols.map((f) => {
+                        const c = lcharges.find((x) => x.id === f.id);
+                        const v = lcustom[String(f.id)];
+                        return (
+                          <td key={f.id} className={f.type === "text" || f.type === "select" ? "" : "num whitespace-nowrap"}>
+                            {v !== undefined && v !== null && v !== "" ? fmtValue(f, v) : c ? fmtMoney(c.amount) : <span className="text-muted-foreground/40">—</span>}
+                            {c && f.type === "percent" && c.amount !== 0 && <div className="text-xs text-muted-foreground">{fmtMoney(c.amount)}</div>}
+                          </td>
+                        );
+                      })}
                       {sp && (
                         <>
                           <td className="num whitespace-nowrap">{n(l.bonus_qty) ? n(l.bonus_qty) : <span className="text-muted-foreground/40">—</span>}</td>
@@ -327,6 +368,11 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
                         <td className="num whitespace-nowrap">
                           <div>{fmtMoney(n(l.rate))}</div>
                           {ppc > 1 && <div className="text-xs text-muted-foreground">{fmtMoney(n(l.rate) * ppc)}/ctn</div>}
+                          {n(l.disc_pct) > 0 && (
+                            <div className="text-xs text-amber-700">
+                              − {n(l.disc_pct)}% = {fmtMoney(n(l.rate) * (1 - n(l.disc_pct) / 100))}/pc
+                            </div>
+                          )}
                           {free > 0 && qty > 0 && (
                             <div className="text-xs text-emerald-700" title="Paid amount spread over paid + free pieces">
                               with free: {fmtMoney(n(l.amount) / (qty + free))}/pc
@@ -334,7 +380,18 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
                           )}
                         </td>
                       )}
-                      {hasMoneyLines && <td className="num whitespace-nowrap font-medium">{fmtMoney(n(l.amount))}</td>}
+                      {hasMoneyLines && (
+                        <td className="num whitespace-nowrap font-medium">
+                          {fmtMoney(n(l.amount))}
+                          {lcharges
+                            .filter((c) => c.amount && c.role !== "commission")
+                            .map((c) => (
+                              <div key={c.id} className="text-xs font-normal text-muted-foreground">
+                                {c.role === "discount" ? "−" : "+"} {c.label} {fmtMoney(c.amount)}
+                              </div>
+                            ))}
+                        </td>
+                      )}
                     </tr>
                   );
                 })}
@@ -350,7 +407,8 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
                         (showPending ? 1 : 0) +
                         (hasBatchCol ? 1 : 0) +
                         (k === "sales_return" ? 1 : 0) +
-                        (isSale ? 6 : 1)
+                        (isSale ? 6 : 1) +
+                        customCols.length
                       }
                       className="text-right text-muted-foreground"
                     >
@@ -368,6 +426,27 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
                     </td>
                     <td className="num whitespace-nowrap text-base">{fmtMoney(totalAmount)}</td>
                   </tr>
+                  {headCharges
+                    .filter((c) => c.amount)
+                    .map((c) => (
+                      <tr key={c.id}>
+                        <td colSpan={3 + (k === "grn" ? 1 : 0) + (prog ? 1 : 0) + (showPending ? 1 : 0) + (hasBatchCol ? 1 : 0) + (isSale ? 6 : 1) + customCols.length} className="text-right text-muted-foreground">
+                          {c.label}
+                          {c.pct !== null ? ` (${c.pct}%)` : ""}
+                        </td>
+                        <td className="num whitespace-nowrap">
+                          {c.role === "discount" ? "−" : "+"} {fmtMoney(c.amount)}
+                        </td>
+                      </tr>
+                    ))}
+                  {headCharges.some((c) => c.amount) && (
+                    <tr>
+                      <td colSpan={3 + (k === "grn" ? 1 : 0) + (prog ? 1 : 0) + (showPending ? 1 : 0) + (hasBatchCol ? 1 : 0) + (isSale ? 6 : 1) + customCols.length} className="text-right font-medium">
+                        Total
+                      </td>
+                      <td className="num whitespace-nowrap text-base font-semibold">{fmtMoney(n(head.total))}</td>
+                    </tr>
+                  )}
                 </tfoot>
               )}
             </table>

@@ -2,22 +2,35 @@
 
 import { BellIcon, CheckCheckIcon } from "lucide-react";
 import Link from "next/link";
-import { usePathname, useSearchParams } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { markNotificationsReadAction } from "@/app/actions";
 import { activityDetail, ActivityIcon, ActivitySentence } from "@/components/ActivityItem";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { SoundToggle } from "@/components/SoundToggle";
 import { Skeleton } from "@/components/ui/skeleton";
-import { timeAgo, type Activity } from "@/lib/activity-meta";
+import { ACTIONS, isAction, timeAgo, type Activity } from "@/lib/activity-meta";
+import { chime, unlockSound, type ChimeTone } from "@/lib/chime";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 
-type Data = { unread: number; items: Activity[] };
+type Data = { unread: number; items: Activity[]; fresh?: Activity[] };
+
+const POLL_MS = 5_000;
+const HIDDEN_POLL_MS = 15_000;
+const MAX_TOASTS = 3;
+
+const toneOf = (a: Activity): ChimeTone => {
+  const t = isAction(a.action) ? ACTIONS[a.action].tone : "gray";
+  return t === "red" ? "bad" : t === "green" ? "good" : "info";
+};
 
 /** Bell with unread count; opens the latest 5 and a link to all. `dark` = on the slate phone top bar. */
 export function NotificationBell({ dark = false }: { dark?: boolean }) {
   const path = usePathname();
   const params = useSearchParams();
+  const router = useRouter();
+  const lastId = useRef<number | null>(null);
   const [data, setData] = useState<Data | null>(null);
   const [open, setOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -27,30 +40,56 @@ export function NotificationBell({ dark = false }: { dark?: boolean }) {
     // Two bells exist (desktop header + phone bar); only the visible one fetches.
     if (!box.current || box.current.offsetParent === null) return;
     try {
-      const res = await fetch("/api/notifications", { cache: "no-store" });
+      const after = lastId.current;
+      const res = await fetch(after === null ? "/api/notifications" : `/api/notifications?after=${after}`, { cache: "no-store" });
       if (res.ok) {
-        setData((await res.json()) as Data);
+        const d = (await res.json()) as Data;
+        const fresh = d.fresh ?? [];
+        // Something done by a salesperson, delivery man or another admin: show it, ring, and refresh the screen's data.
+        if (after !== null && fresh.length) {
+          fresh.slice(-MAX_TOASTS).forEach((a) => {
+            const detail = activityDetail(a);
+            toast(<ActivitySentence a={a} />, {
+              icon: <ActivityIcon action={a.action} size="sm" />,
+              description: detail || undefined,
+              duration: 8000,
+              action: { label: "Open", onClick: () => window.open(`/notifications/open/${a.id}`, "_self") },
+            });
+          });
+          if (fresh.length > MAX_TOASTS) toast.info(`${fresh.length - MAX_TOASTS} more updates`);
+          chime(fresh.some((a) => toneOf(a) === "bad") ? "bad" : toneOf(fresh[fresh.length - 1]));
+          router.refresh();
+        }
+        lastId.current = Math.max(after ?? 0, d.items[0]?.id ?? 0, ...fresh.map((a) => a.id));
+        setData(d);
         setNow(Date.now());
       }
     } catch {
       /* offline: keep what we have */
     }
-  }, []);
+  }, [router]);
 
-  // Refresh after every navigation (actions redirect/refresh), every 30 s, and when the tab comes back.
+  // Refresh after every navigation (actions redirect/refresh), every few seconds, and when the tab comes back.
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch on route change
     void load();
   }, [load, path, params]);
   useEffect(() => {
-    const t = setInterval(load, 30_000);
+    let t: ReturnType<typeof setTimeout>;
+    const tick = () => {
+      void load();
+      t = setTimeout(tick, document.visibilityState === "visible" ? POLL_MS : HIDDEN_POLL_MS);
+    };
+    t = setTimeout(tick, POLL_MS);
+    const unlock = unlockSound();
     const onFocus = () => void load();
     window.addEventListener("focus", onFocus);
     window.addEventListener("resize", onFocus);
     window.addEventListener("dms:notifications", onFocus);
     return () => {
       window.removeEventListener("dms:notifications", onFocus);
-      clearInterval(t);
+      clearTimeout(t);
+      window.removeEventListener("pointerdown", unlock);
+      window.removeEventListener("keydown", unlock);
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("resize", onFocus);
     };
@@ -107,12 +146,15 @@ export function NotificationBell({ dark = false }: { dark?: boolean }) {
             <div className="text-sm font-semibold text-foreground">Notifications</div>
             <div className="text-xs text-muted-foreground">{unread ? `${unread} unread` : "All caught up"}</div>
           </div>
+          <span className="flex items-center gap-1">
+          <SoundToggle />
           {unread > 0 && (
             <button type="button" onClick={readAll} className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-sky-700 hover:bg-sky-50">
               <CheckCheckIcon className="size-3.5" />
               Mark all as read
             </button>
           )}
+          </span>
         </div>
 
         {!data ? (
@@ -130,7 +172,6 @@ export function NotificationBell({ dark = false }: { dark?: boolean }) {
         ) : data.items.length === 0 ? (
           <div className="px-4 py-8 text-center text-sm text-muted-foreground">
             Nothing yet.
-            <div className="mt-1 text-xs text-muted-foreground/80">Saving an invoice, receiving goods or editing a shop shows up here.</div>
           </div>
         ) : (
           <ul className="max-h-[60vh] divide-y overflow-y-auto">

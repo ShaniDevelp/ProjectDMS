@@ -127,6 +127,27 @@
       "when": 1797061421097,
       "tag": "0017_order_location",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797315445282,
+      "tag": "0018_activity_actor",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797326487677,
+      "tag": "0019_purchase_discount",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1797331358920,
+      "tag": "0020_doc_fields",
+      "breakpoints": true
     }
   ]
 }

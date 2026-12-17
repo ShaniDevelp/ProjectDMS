@@ -13,8 +13,10 @@ import {
   uniqueIndex,
   index,
   customType,
+  jsonb,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
+import type { ChargeSnap, CustomValues, DocLayout, FieldConfig } from "@/lib/doc-fields";
 
 const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => "bytea" });
 
@@ -267,6 +269,10 @@ export const customers = pgTable("customers", {
 
 export const purchaseOrders = pgTable("purchase_orders", {
   ...docCols(),
+  /** Custom field values (doc_fields), by field id. */
+  custom: jsonb("custom").$type<CustomValues>().notNull().default({}),
+  /** What each custom money field came to when saved (document-level). */
+  charges: jsonb("charges").$type<ChargeSnap[]>().notNull().default([]),
   supplierId: integer("supplier_id").notNull().references(() => suppliers.id),
   warehouseId: integer("warehouse_id").notNull().references(() => warehouses.id),
   closed: boolean("closed").notNull().default(false),
@@ -280,7 +286,11 @@ export const poLines = pgTable("po_lines", {
   itemId: integer("item_id").notNull().references(() => items.id),
   qty: integer("qty").notNull(),
   rate: rate("rate").notNull(),
+  /** Supplier's discount on the rate; amount = qty × rate × (1 − disc %). */
+  discPct: pct("disc_pct"),
   amount: money("amount").notNull(),
+  custom: jsonb("custom").$type<CustomValues>().notNull().default({}),
+  charges: jsonb("charges").$type<ChargeSnap[]>().notNull().default([]),
   /** SUM of submitted GRN line qty (accepted). */
   receivedQty: integer("received_qty").notNull().default(0),
   /** Free pieces promised by the supplier's scheme (not charged). */
@@ -289,6 +299,10 @@ export const poLines = pgTable("po_lines", {
 
 export const grns = pgTable("grns", {
   ...docCols(),
+  /** Custom field values (doc_fields), by field id. */
+  custom: jsonb("custom").$type<CustomValues>().notNull().default({}),
+  /** What each custom money field came to when saved (document-level). */
+  charges: jsonb("charges").$type<ChargeSnap[]>().notNull().default([]),
   supplierId: integer("supplier_id").notNull().references(() => suppliers.id),
   poId: integer("po_id").references(() => purchaseOrders.id),
   warehouseId: integer("warehouse_id").notNull().references(() => warehouses.id),
@@ -307,7 +321,11 @@ export const grnLines = pgTable("grn_lines", {
   /** Free pieces received under a supplier scheme: enter stock at zero cost, never billed. */
   freeQty: integer("free_qty").notNull().default(0),
   rate: rate("rate").notNull(),
+  /** Supplier's discount; stock goes in at the net rate. */
+  discPct: pct("disc_pct"),
   amount: money("amount").notNull(),
+  custom: jsonb("custom").$type<CustomValues>().notNull().default({}),
+  charges: jsonb("charges").$type<ChargeSnap[]>().notNull().default([]),
   batchNo: text("batch_no"),
   expiryDate: date("expiry_date", { mode: "string" }),
   batchId: integer("batch_id").references(() => batches.id),
@@ -317,6 +335,10 @@ export const grnLines = pgTable("grn_lines", {
 
 export const purchaseBills = pgTable("purchase_bills", {
   ...docCols(),
+  /** Custom field values (doc_fields), by field id. */
+  custom: jsonb("custom").$type<CustomValues>().notNull().default({}),
+  /** What each custom money field came to when saved (document-level). */
+  charges: jsonb("charges").$type<ChargeSnap[]>().notNull().default([]),
   supplierId: integer("supplier_id").notNull().references(() => suppliers.id),
   grnId: integer("grn_id").references(() => grns.id),
   supplierBillNo: text("supplier_bill_no"),
@@ -332,7 +354,10 @@ export const billLines = pgTable("bill_lines", {
   itemId: integer("item_id").notNull().references(() => items.id),
   qty: integer("qty").notNull(),
   rate: rate("rate").notNull(),
+  discPct: pct("disc_pct"),
   amount: money("amount").notNull(),
+  custom: jsonb("custom").$type<CustomValues>().notNull().default({}),
+  charges: jsonb("charges").$type<ChargeSnap[]>().notNull().default([]),
 });
 
 export const supplierPayments = pgTable("supplier_payments", {
@@ -355,6 +380,10 @@ export const supplierPaymentAllocations = pgTable("supplier_payment_allocations"
 
 export const salesOrders = pgTable("sales_orders", {
   ...docCols(),
+  /** Custom field values (doc_fields), by field id. */
+  custom: jsonb("custom").$type<CustomValues>().notNull().default({}),
+  /** What each custom money field came to when saved (document-level). */
+  charges: jsonb("charges").$type<ChargeSnap[]>().notNull().default([]),
   customerId: integer("customer_id").notNull().references(() => customers.id),
   salespersonId: integer("salesperson_id").references(() => salespersons.id),
   warehouseId: integer("warehouse_id").notNull().references(() => warehouses.id),
@@ -383,6 +412,8 @@ export const soLines = pgTable("so_lines", {
   qty: integer("qty").notNull(),
   rate: rate("rate").notNull(),
   amount: money("amount").notNull(),
+  custom: jsonb("custom").$type<CustomValues>().notNull().default({}),
+  charges: jsonb("charges").$type<ChargeSnap[]>().notNull().default([]),
   /** Trade price per piece before discount. `rate` = amount ÷ qty (net of discount, plus taxes). */
   tp: rate("tp").notNull().default("0"),
   discPct: pct("disc_pct"),
@@ -398,6 +429,10 @@ export const soLines = pgTable("so_lines", {
 
 export const salesInvoices = pgTable("sales_invoices", {
   ...docCols(),
+  /** Custom field values (doc_fields), by field id. */
+  custom: jsonb("custom").$type<CustomValues>().notNull().default({}),
+  /** What each custom money field came to when saved (document-level). */
+  charges: jsonb("charges").$type<ChargeSnap[]>().notNull().default([]),
   customerId: integer("customer_id").notNull().references(() => customers.id),
   soId: integer("so_id").references(() => salesOrders.id),
   salespersonId: integer("salesperson_id").references(() => salespersons.id),
@@ -427,6 +462,8 @@ export const invoiceLines = pgTable("invoice_lines", {
   qty: integer("qty").notNull(),
   rate: rate("rate").notNull(),
   amount: money("amount").notNull(),
+  custom: jsonb("custom").$type<CustomValues>().notNull().default({}),
+  charges: jsonb("charges").$type<ChargeSnap[]>().notNull().default([]),
   /** Trade price per piece before discount. `rate` = amount ÷ qty (net of discount, plus taxes). */
   tp: rate("tp").notNull().default("0"),
   discPct: pct("disc_pct"),
@@ -643,6 +680,8 @@ export const activityLog = pgTable(
     id: bigserial("id", { mode: "number" }).primaryKey(),
     at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
     actor: text("actor").notNull(),
+    /** The login that did it (null for system jobs and older rows). The live feed skips your own actions. */
+    actorId: integer("actor_id"),
     action: text("action").notNull(),
     /** A DocKind ("sales_invoice") or a MasterKind ("customers"). */
     entityKind: text("entity_kind").notNull(),
@@ -735,4 +774,40 @@ export const userNotifications = pgTable(
     readAt: timestamp("read_at", { withTimezone: true }),
   },
   (t) => [index("user_notifications_user_idx").on(t.userId, t.at)],
+);
+
+// ───────────────────────── configurable document columns ─────────────────────────
+
+/** A column a business added to its documents (see lib/doc-fields). */
+export const docFields = pgTable(
+  "doc_fields",
+  {
+    distributorId: tenantId(),
+    id: serial("id").primaryKey(),
+    /** Name used in formulas. */
+    key: text("key").notNull(),
+    label: text("label").notNull(),
+    docKinds: text("doc_kinds").array().notNull().default(sql`'{}'`),
+    scope: text("scope", { enum: ["header", "line"] }).notNull().default("line"),
+    type: text("type").notNull(),
+    role: text("role").notNull().default("info"),
+    config: jsonb("config").$type<FieldConfig>().notNull().default({}),
+    required: boolean("required").notNull().default(false),
+    /** Archived fields stay on old documents but are not offered any more. */
+    active: boolean("active").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("doc_fields_key_uq").on(t.distributorId, t.key)],
+);
+
+/** Column order / names / visibility of one document type, on screen and on paper. */
+export const docLayouts = pgTable(
+  "doc_layouts",
+  {
+    distributorId: tenantId(),
+    docKind: text("doc_kind").notNull(),
+    layout: jsonb("layout").$type<DocLayout>().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.distributorId, t.docKind] })],
 );

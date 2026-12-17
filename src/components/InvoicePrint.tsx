@@ -1,5 +1,5 @@
 import { BayyanMark } from "@/components/BayyanLogo";
-import { priceLine } from "@/lib/pricing";
+import { calcLine, fmtValue, type ChargeSnap, type CustomValues, type DocField } from "@/lib/doc-fields";
 import type { BusinessProfile } from "@/server/business";
 
 type Line = {
@@ -19,7 +19,12 @@ type Line = {
   awhPct: number;
   /** Net amount as saved on the invoice. */
   amount: number;
+  custom: CustomValues;
+  charges: ChargeSnap[];
 };
+
+/** A paper column (from the business's print layout). */
+export type PrintCol = { key: string; label: string; field: DocField | null };
 
 export type InvoicePrintData = {
   business: BusinessProfile;
@@ -51,6 +56,13 @@ export type InvoicePrintData = {
   /** What the shop owed before this invoice. */
   prevBalance: number;
   remarks: string | null;
+  columns: PrintCol[];
+  /** Document-level custom fields (information). */
+  headFields: { label: string; value: string }[];
+  /** Document-level discounts / taxes / charges. */
+  headCharges: ChargeSnap[];
+  /** Sum of the lines (before document-level charges). */
+  subtotal: number;
 };
 
 /** The paper sheet always shows at least this many rows, like a printed invoice pad. */
@@ -84,7 +96,51 @@ function Field({ label, value }: { label: string; value?: string | null }) {
 export function InvoicePrint({ d, preview = false }: { d: InvoicePrintData; /** Also show the sheet on screen (the print page), not only when printing. */ preview?: boolean }) {
   const stamp = d.status === "cancelled" ? "CANCELLED" : d.status === "draft" ? "DRAFT" : null;
   const b = d.business;
-  const rows = d.lines.map((l) => ({ l, p: priceLine({ qty: l.qty, tp: l.tp, discPct: l.discPct, taxPct: l.taxPct, awhPct: l.awhPct, bonus: l.bonus }) }));
+  const fields = d.columns.map((c) => c.field).filter((x): x is DocField => !!x);
+  const rows = d.lines.map((l) => ({
+    l,
+    p: calcLine({ qty: l.qty, rate: l.tp, discPct: l.discPct, taxPct: l.taxPct, awhPct: l.awhPct, bonus: l.bonus, sales: true }, fields, l.custom, { fixed: l.charges }),
+  }));
+  type Row = (typeof rows)[number];
+  const cell = (c: PrintCol, { l, p }: Row, i: number): [string, string] => {
+    if (c.field) {
+      const v = l.custom[String(c.field.id)];
+      const ch = l.charges.find((x) => x.id === c.field!.id);
+      return [v !== undefined && v !== null && v !== "" ? fmtValue(c.field, v) : ch ? amt(ch.amount) : "", c.field.type === "text" ? "text-left" : "text-right"];
+    }
+    switch (c.key) {
+      case "sr": return [String(i + 1), "text-center"];
+      case "item": return [l.item, "text-left"];
+      case "batch": return [l.batchNo ?? "", "text-center"];
+      case "expiry": return [l.expiry ?? "", "text-center"];
+      case "quantity": return [String(l.qty), "text-center"];
+      case "rate": return [blankIfZero(l.tp), "text-right"];
+      case "bonus": return [l.bonus ? String(l.bonus) : "", "text-center"];
+      case "net_rate": return [amt(p.netRate), "text-right"];
+      case "qty": return [String(l.qty + l.bonus), "text-center"];
+      case "disc": return [l.discPct ? String(l.discPct) : "", "text-center"];
+      case "tax": return [blankIfZero(p.tax), "text-right"];
+      case "awh": return [blankIfZero(p.awh), "text-right"];
+      case "amount": return [amt(l.amount), "text-right font-semibold"];
+      default: return ["", ""];
+    }
+  };
+  const sumCol = (c: PrintCol): string => {
+    if (c.field) {
+      const money = c.field.role !== "info" || c.field.type === "money";
+      return money ? blankIfZero(rows.reduce((t, r) => t + (r.l.charges.find((x) => x.id === c.field!.id)?.amount ?? (c.field!.type === "money" ? Number(r.l.custom[String(c.field!.id)]) || 0 : 0)), 0)) : "";
+    }
+    switch (c.key) {
+      case "item": return "Total";
+      case "quantity": return String(rows.reduce((t, r) => t + r.l.qty, 0));
+      case "bonus": return String(rows.reduce((t, r) => t + r.l.bonus, 0) || "");
+      case "qty": return String(rows.reduce((t, r) => t + r.l.qty + r.l.bonus, 0));
+      case "tax": return blankIfZero(rows.reduce((t, r) => t + r.p.tax, 0));
+      case "awh": return blankIfZero(rows.reduce((t, r) => t + r.p.awh, 0));
+      case "amount": return amt(d.subtotal);
+      default: return "";
+    }
+  };
   const pad = Math.max(0, MIN_ROWS - rows.length);
   const now = new Date();
   const genDate = `${String(now.getDate()).padStart(2, "0")}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getFullYear()).slice(2)}`;
@@ -144,66 +200,55 @@ export function InvoicePrint({ d, preview = false }: { d: InvoicePrintData; /** 
         </div>
       </dl>
 
-      {/* Items */}
+      {d.headFields.length > 0 && (
+        <dl className="mt-1 grid grid-cols-3 gap-x-4 gap-y-0.5">
+          {d.headFields.map((h) => (
+            <Field key={h.label} label={h.label} value={h.value} />
+          ))}
+        </dl>
+      )}
+
+      {/* Items: the business's paper columns */}
       <table className="mt-3 w-full border-collapse border border-slate-500 text-[10px]">
         <thead className="bg-slate-100 [print-color-adjust:exact]">
           <tr>
-            <th className={`${th} w-7`}>Sr.NO</th>
-            <th className={`${th} text-left`}>Item Name</th>
-            <th className={th}>Batch No.</th>
-            <th className={th}>Expiry Date</th>
-            <th className={th}>Quantity</th>
-            <th className={th}>T.P</th>
-            <th className={th}>Bonus</th>
-            <th className={th}>Net Rate</th>
-            <th className={th}>Total Stock</th>
-            <th className={th}>Disc %</th>
-            <th className={th}>Sale Tax</th>
-            <th className={th}>AWH Tax</th>
-            <th className={th}>Net Amount</th>
+            {d.columns.map((c) => (
+              <th key={c.key} className={`${th} ${c.key === "sr" ? "w-7" : ""} ${c.key === "item" ? "text-left" : ""}`}>
+                {c.label}
+              </th>
+            ))}
           </tr>
         </thead>
         <tbody>
-          {rows.map(({ l, p }, i) => (
+          {rows.map((r, i) => (
             <tr key={i} className="border-b border-slate-300 [break-inside:avoid]">
-              <td className={`${td} text-center`}>{i + 1}</td>
-              <td className={`${td} text-left`}>{l.item}</td>
-              <td className={`${td} text-center`}>{l.batchNo ?? ""}</td>
-              <td className={`${td} text-center`}>{l.expiry ?? ""}</td>
-              <td className={`${td} text-center`}>{l.qty}</td>
-              <td className={`${td} text-right`}>{blankIfZero(l.tp)}</td>
-              <td className={`${td} text-center`}>{l.bonus || ""}</td>
-              <td className={`${td} text-right`}>{amt(p.netRate)}</td>
-              <td className={`${td} text-center`}>{p.totalStock}</td>
-              <td className={`${td} text-center`}>{l.discPct ? `${l.discPct}` : ""}</td>
-              <td className={`${td} text-right`}>{blankIfZero(p.tax)}</td>
-              <td className={`${td} text-right`}>{blankIfZero(p.awh)}</td>
-              <td className={`${td} text-right font-semibold`}>{amt(l.amount)}</td>
+              {d.columns.map((c) => {
+                const [v, cls] = cell(c, r, i);
+                return (
+                  <td key={c.key} className={`${td} ${cls}`}>
+                    {v}
+                  </td>
+                );
+              })}
             </tr>
           ))}
           {Array.from({ length: pad }, (_, i) => (
             <tr key={`pad${i}`} className="h-[17px] border-b border-slate-300">
-              <td className={`${td} text-center text-slate-500`}>{rows.length + i + 1}</td>
-              {Array.from({ length: 12 }, (_, j) => (
-                <td key={j} className={td} />
+              {d.columns.map((c, j) => (
+                <td key={j} className={`${td} ${c.key === "sr" ? "text-center text-slate-500" : ""}`}>
+                  {c.key === "sr" ? rows.length + i + 1 : ""}
+                </td>
               ))}
             </tr>
           ))}
         </tbody>
         <tfoot>
           <tr className="border-t-2 border-slate-600 bg-slate-100 font-bold [print-color-adjust:exact]">
-            <td colSpan={4} className="px-1 py-1 text-right">
-              Total
-            </td>
-            <td className="px-1 py-1 text-center tabular-nums">{rows.reduce((t, r) => t + r.l.qty, 0)}</td>
-            <td />
-            <td className="px-1 py-1 text-center tabular-nums">{rows.reduce((t, r) => t + r.l.bonus, 0) || ""}</td>
-            <td />
-            <td className="px-1 py-1 text-center tabular-nums">{rows.reduce((t, r) => t + r.p.totalStock, 0)}</td>
-            <td />
-            <td className="px-1 py-1 text-right tabular-nums">{blankIfZero(rows.reduce((t, r) => t + r.p.tax, 0))}</td>
-            <td className="px-1 py-1 text-right tabular-nums">{blankIfZero(rows.reduce((t, r) => t + r.p.awh, 0))}</td>
-            <td className="px-1 py-1 text-right text-[11px] tabular-nums">{amt(d.total)}</td>
+            {d.columns.map((c) => (
+              <td key={c.key} className={`px-1 py-1 tabular-nums ${c.key === "item" ? "text-right" : c.key === "amount" ? "text-right text-[11px]" : "text-center"}`}>
+                {sumCol(c)}
+              </td>
+            ))}
           </tr>
         </tfoot>
       </table>
@@ -221,6 +266,26 @@ export function InvoicePrint({ d, preview = false }: { d: InvoicePrintData; /** 
           </div>
         </dl>
         <dl className="w-64 space-y-0.5">
+          {d.headCharges.length > 0 && (
+            <>
+              <div className="flex justify-between">
+                <dt>Items Total</dt>
+                <dd className="tabular-nums">{amt(d.subtotal)}</dd>
+              </div>
+              {d.headCharges.map((c) => (
+                <div key={c.id} className="flex justify-between">
+                  <dt>
+                    {c.label}
+                    {c.pct !== null ? ` (${c.pct}%)` : ""}
+                  </dt>
+                  <dd className="tabular-nums">
+                    {c.role === "discount" ? "−" : ""}
+                    {amt(c.amount)}
+                  </dd>
+                </div>
+              ))}
+            </>
+          )}
           <div className="flex justify-between font-semibold">
             <dt>Gross Amount:</dt>
             <dd className="tabular-nums">{amt(d.total)}</dd>

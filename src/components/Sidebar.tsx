@@ -31,6 +31,8 @@ import {
   TruckIcon,
   Undo2Icon,
   UserCogIcon,
+  LandmarkIcon,
+  Columns3Icon,
   UsersIcon,
   WalletIcon,
   WarehouseIcon,
@@ -94,6 +96,7 @@ const NAV: { group: string; links: NavLink[] }[] = [
     links: [
       { href: "/reports/aging", label: "Receivables", icon: ClockIcon, hint: "aging overdue" },
       { href: "/reports/sales", label: "Sales Report", icon: ChartColumnIcon, hint: "salesperson" },
+      { href: "/reports/taxes", label: "Taxes & Charges", icon: LandmarkIcon, hint: "sales tax awh further tax commission discount freight" },
     ],
   },
   {
@@ -106,6 +109,7 @@ const NAV: { group: string; links: NavLink[] }[] = [
       { href: "/masters/salespersons", label: "Employees", icon: UsersIcon, hint: "salespeople riders staff" },
       { href: "/masters/territories", label: "Areas", icon: MapPinIcon, hint: "territories" },
       { href: "/team", label: "Team & logins", icon: UserCogIcon, hint: "users staff invite password" },
+      { href: "/settings/columns", label: "Document columns", icon: Columns3Icon, hint: "custom fields invoice layout print columns tax discount formula" },
     ],
   },
 ];

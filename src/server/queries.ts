@@ -6,6 +6,24 @@ import { connection } from "next/server";
 import { db } from "@/db";
 import type { InvoicePrintData } from "@/components/InvoicePrint";
 import type { GrnPrintData } from "@/components/GrnPrint";
+import { fmtValue, MONEY_ROLES, resolveColumns, type ChargeSnap, type CustomValues, type DocField } from "@/lib/doc-fields";
+import { allFields, docSetup } from "./doc-fields";
+
+export type PrintColumn = { key: string; label: string; field: DocField | null };
+/** Paper columns (layout "print") and the document-level custom values / charges of a printed document. */
+async function printSetup(kind: "sales_invoice" | "grn", head: Record<string, unknown>) {
+  const setup = await docSetup(kind);
+  const hv = (head.custom ?? {}) as CustomValues;
+  return {
+    columns: resolveColumns(kind, "print", setup.layout, setup.fields)
+      .filter((c) => c.show)
+      .map((c): PrintColumn => ({ key: c.key, label: c.label, field: c.field ?? null })),
+    headFields: setup.fields
+      .filter((f) => f.scope === "header" && f.role === "info" && hv[String(f.id)] !== undefined && hv[String(f.id)] !== null && hv[String(f.id)] !== "")
+      .map((f) => ({ label: f.label, value: fmtValue(f, hv[String(f.id)]) })),
+    headCharges: ((head.charges ?? []) as ChargeSnap[]).filter((c) => c.amount),
+  };
+}
 import { invoiceDelivery } from "@/lib/delivery-meta";
 import type { DocKind } from "@/lib/docs-meta";
 import { collectorSalespersonId, toReceiveSql } from "./collector";
@@ -128,11 +146,11 @@ const LIST_SQL: Record<DocKind, SQL> = {
     FROM receipts d JOIN customers c ON c.id = d.customer_id LEFT JOIN salespersons sp ON sp.id = d.salesperson_id`,
   purchase_order: sql`SELECT d.id, s.id AS party_id, d.no, d.date::text, d.status, d.closed, d.total, s.name AS party, w.name AS extra,
       (SELECT sum(qty) FROM po_lines WHERE po_id = d.id) AS total_qty, (SELECT sum(least(received_qty, qty)) FROM po_lines WHERE po_id = d.id) AS done_qty,
-      (SELECT coalesce(sum(greatest(qty - received_qty, 0) * rate), 0) FROM po_lines WHERE po_id = d.id) AS pending_amt
+      (SELECT coalesce(sum(greatest(qty - received_qty, 0) * rate * (1 - disc_pct / 100)), 0) FROM po_lines WHERE po_id = d.id) AS pending_amt
     FROM purchase_orders d JOIN suppliers s ON s.id = d.supplier_id JOIN warehouses w ON w.id = d.warehouse_id`,
   grn: sql`SELECT d.id, s.id AS party_id, d.no, d.date::text, d.status, d.total, s.name AS party, w.name AS extra,
       (SELECT sum(qty) FROM grn_lines WHERE grn_id = d.id) AS total_qty, (SELECT sum(least(billed_qty, qty)) FROM grn_lines WHERE grn_id = d.id) AS done_qty,
-      (SELECT coalesce(sum(greatest(qty - billed_qty, 0) * rate), 0) FROM grn_lines WHERE grn_id = d.id) AS pending_amt
+      (SELECT coalesce(sum(greatest(qty - billed_qty, 0) * rate * (1 - disc_pct / 100)), 0) FROM grn_lines WHERE grn_id = d.id) AS pending_amt
     FROM grns d JOIN suppliers s ON s.id = d.supplier_id JOIN warehouses w ON w.id = d.warehouse_id`,
   purchase_bill: sql`SELECT d.id, s.id AS party_id, d.no, d.date::text, d.status, d.total, d.due_date::text, s.name AS party, d.supplier_bill_no AS extra,
       (SELECT coalesce(sum(amount),0) FROM party_ledger WHERE against_type='purchase_bill' AND against_id=d.id) AS open
@@ -214,27 +232,41 @@ export async function docBrief(kind: DocKind, id: number): Promise<{ no: string;
 // ───────────────────────── single document ─────────────────────────
 
 export type DocLine = Record<string, unknown> & { item_name?: string; pcs_per_carton?: number };
+const HEAD_TABLE: Partial<Record<DocKind, string>> = {
+  sales_order: "sales_orders",
+  sales_invoice: "sales_invoices",
+  purchase_order: "purchase_orders",
+  grn: "grns",
+  purchase_bill: "purchase_bills",
+};
+
 export type Related = { kind: DocKind; id: number; no: string; status: string };
 
 export async function getDoc(kind: DocKind, id: number) {
   const [head] = await q(sql`SELECT * FROM (${LIST_SQL[kind]}) x WHERE x.id = ${id}`);
   if (!head) return null;
+  // Custom columns (values + what the money ones came to) of documents that have them.
+  const headTable = HEAD_TABLE[kind];
+  if (headTable) {
+    const [x] = await q(sql`SELECT custom, charges FROM ${sql.identifier(headTable)} WHERE id = ${id}`);
+    Object.assign(head, { custom: x?.custom ?? {}, charges: x?.charges ?? [] });
+  }
   let lines: DocLine[] = [];
   let related: Related[] = [];
   let allocations: Row[] = [];
   const itemCols = sql`it.name AS item_name, it.code AS item_code, it.generic_name, it.pcs_per_carton, it.has_batch`;
   /** "B-123 (exp 2027-03-31)": the batch no. with its expiry, from the batch row or (drafts) the line itself. */
   const batchWithExpiry = sql`CASE WHEN coalesce(b.batch_no, l.batch_no) IS NULL THEN NULL
-      ELSE coalesce(b.batch_no, l.batch_no) || coalesce(' (exp ' || coalesce(b.expiry_date, l.expiry_date) || ')', '') END AS batch`;
+      ELSE coalesce(b.batch_no, l.batch_no) || coalesce(' (exp ' || to_char(coalesce(b.expiry_date, l.expiry_date), 'MM/YYYY') || ')', '') END AS batch`;
   /** Same, for lines that only point at a batch row. */
   const batchRowWithExpiry = sql`CASE WHEN b.batch_no IS NULL THEN NULL
-      ELSE b.batch_no || coalesce(' (exp ' || b.expiry_date || ')', '') END AS batch`;
+      ELSE b.batch_no || coalesce(' (exp ' || to_char(b.expiry_date, 'MM/YYYY') || ')', '') END AS batch`;
 
   switch (kind) {
     case "purchase_order":
       lines = await q(sql`SELECT l.*, ${itemCols},
           coalesce((SELECT sum(gl.free_qty) FROM grn_lines gl JOIN grns g ON g.id = gl.grn_id WHERE gl.po_line_id = l.id AND g.status = 'submitted'), 0) AS free_received,
-          (SELECT string_agg(DISTINCT gb.batch_no || coalesce(' (exp ' || gb.expiry_date || ')', ''), ', ')
+          (SELECT string_agg(DISTINCT gb.batch_no || coalesce(' (exp ' || to_char(gb.expiry_date, 'MM/YYYY') || ')', ''), ', ')
              FROM grn_lines gl JOIN grns g ON g.id = gl.grn_id JOIN batches gb ON gb.id = gl.batch_id
              WHERE gl.po_line_id = l.id AND g.status = 'submitted') AS batch
         FROM po_lines l JOIN items it ON it.id = l.item_id WHERE l.po_id = ${id} ORDER BY l.id`);
@@ -242,7 +274,7 @@ export async function getDoc(kind: DocKind, id: number) {
       break;
     case "grn":
       lines = await q(sql`SELECT l.*, ${itemCols}, ${batchWithExpiry},
-          coalesce(b.batch_no, l.batch_no) AS batch_print, to_char(coalesce(b.expiry_date, l.expiry_date), 'DD-MM-YY') AS expiry_print
+          coalesce(b.batch_no, l.batch_no) AS batch_print, to_char(coalesce(b.expiry_date, l.expiry_date), 'MM/YYYY') AS expiry_print
         FROM grn_lines l JOIN items it ON it.id = l.item_id
         LEFT JOIN batches b ON b.id = l.batch_id WHERE l.grn_id = ${id} ORDER BY l.id`);
       related = await q(sql`
@@ -252,7 +284,7 @@ export async function getDoc(kind: DocKind, id: number) {
     case "purchase_bill":
       lines = await q(sql`SELECT l.*, ${itemCols},
           CASE WHEN coalesce(b.batch_no, gl.batch_no) IS NULL THEN NULL
-            ELSE coalesce(b.batch_no, gl.batch_no) || coalesce(' (exp ' || coalesce(b.expiry_date, gl.expiry_date) || ')', '') END AS batch
+            ELSE coalesce(b.batch_no, gl.batch_no) || coalesce(' (exp ' || to_char(coalesce(b.expiry_date, gl.expiry_date), 'MM/YYYY') || ')', '') END AS batch
         FROM bill_lines l JOIN items it ON it.id = l.item_id
         LEFT JOIN grn_lines gl ON gl.id = l.grn_line_id LEFT JOIN batches b ON b.id = gl.batch_id
         WHERE l.bill_id = ${id} ORDER BY l.id`);
@@ -272,10 +304,10 @@ export async function getDoc(kind: DocKind, id: number) {
       break;
     case "sales_invoice":
       lines = await q(sql`SELECT l.*, ${itemCols},
-          (SELECT string_agg(coalesce(b.batch_no, '') || CASE WHEN b.expiry_date IS NOT NULL THEN ' (exp ' || b.expiry_date || ')' ELSE '' END
+          (SELECT string_agg(coalesce(b.batch_no, '') || CASE WHEN b.expiry_date IS NOT NULL THEN ' (exp ' || to_char(b.expiry_date, 'MM/YYYY') || ')' ELSE '' END
              || ' × ' || a.qty, ', ') FROM invoice_line_allocations a LEFT JOIN batches b ON b.id = a.batch_id
              WHERE a.invoice_line_id = l.id AND a.batch_id IS NOT NULL) AS allocated_batch,
-          pb.batch_no || coalesce(' (exp ' || pb.expiry_date || ')', '') AS picked_batch
+          pb.batch_no || coalesce(' (exp ' || to_char(pb.expiry_date, 'MM/YYYY') || ')', '') AS picked_batch
         FROM invoice_lines l JOIN items it ON it.id = l.item_id LEFT JOIN batches pb ON pb.id = l.batch_id
         WHERE l.invoice_id = ${id} ORDER BY l.id`);
       // Submitted: the batches it left from. Draft: the batch picked for it, if any.
@@ -356,8 +388,8 @@ export async function formOptions() {
     q<{ id: number; code: string; name: string; generic_name: string | null; pcs_per_carton: number; has_batch: boolean; buy_rate: string; sell_rate: string; sales_tax_pct: string }>(
       sql`SELECT id, code, name, generic_name, pcs_per_carton, has_batch, buy_rate, sell_rate, sales_tax_pct FROM items WHERE active ORDER BY name`,
     ),
-    q<{ id: number; name: string; salesperson_id: number | null; credit_limit: string | null; credit_days: number; balance: string; awh_pct: string }>(
-      sql`SELECT c.id, c.name, ${shopRepIdSql()} AS salesperson_id, c.credit_limit, c.credit_days, c.awh_pct,
+    q<{ id: number; name: string; salesperson_id: number | null; credit_limit: string | null; credit_days: number; balance: string; awh_pct: string; customer_type: string | null }>(
+      sql`SELECT c.id, c.name, ${shopRepIdSql()} AS salesperson_id, c.credit_limit, c.credit_days, c.awh_pct, c.customer_type,
             (SELECT coalesce(sum(amount), 0) FROM party_ledger WHERE party_type = 'customer' AND party_id = c.id) AS balance
           FROM customers c WHERE NOT c.blocked ORDER BY c.name`,
     ),
@@ -381,6 +413,7 @@ export async function formOptions() {
       id: c.id,
       name: c.name,
       awh_pct: n(c.awh_pct),
+      customer_type: c.customer_type,
       salesperson_id: c.salesperson_id,
       credit_limit: c.credit_limit === null ? null : n(c.credit_limit),
       credit_days: Number(c.credit_days),
@@ -405,29 +438,38 @@ export async function prefill(kind: DocKind, fromId: number) {
     case "grn": {
       const [po] = await q(sql`SELECT * FROM purchase_orders WHERE id = ${fromId}`);
       if (!po) return null;
-      const lines = await q(sql`SELECT pl.id AS po_line_id, pl.item_id, greatest(pl.qty - pl.received_qty, 0) AS qty, pl.rate,
+      const lines = await q(sql`SELECT pl.id AS po_line_id, pl.item_id, greatest(pl.qty - pl.received_qty, 0) AS qty, pl.rate, pl.disc_pct, pl.custom,
           greatest(pl.free_qty - coalesce((SELECT sum(gl.free_qty) FROM grn_lines gl JOIN grns g ON g.id = gl.grn_id
             WHERE gl.po_line_id = pl.id AND g.status = 'submitted'), 0), 0) AS free_qty
         FROM po_lines pl WHERE pl.po_id = ${fromId} ORDER BY pl.id`);
-      return { header: { supplierId: po.supplier_id, poId: po.id, warehouseId: po.warehouse_id, sourceNo: po.no }, lines };
+      return { header: { supplierId: po.supplier_id, poId: po.id, warehouseId: po.warehouse_id, sourceNo: po.no, custom: po.custom }, lines };
     }
     case "purchase_bill": {
       const [g] = await q(sql`SELECT * FROM grns WHERE id = ${fromId}`);
       if (!g) return null;
       // Free (scheme) pieces are never billed: only paid qty lines are offered.
-      const lines = await q(sql`SELECT id AS grn_line_id, item_id, greatest(qty - billed_qty, 0) AS qty, rate FROM grn_lines
+      const lines = await q(sql`SELECT id AS grn_line_id, item_id, greatest(qty - billed_qty, 0) AS qty, rate, disc_pct, custom FROM grn_lines
         WHERE grn_id = ${fromId} AND qty > 0 ORDER BY id`);
-      return { header: { supplierId: g.supplier_id, grnId: g.id, sourceNo: g.no }, lines };
+      return { header: { supplierId: g.supplier_id, grnId: g.id, sourceNo: g.no, custom: g.custom }, lines };
     }
     case "sales_invoice": {
       const [so] = await q(sql`SELECT * FROM sales_orders WHERE id = ${fromId}`);
       if (!so) return null;
-      const lines = await q(sql`SELECT sl.id AS so_line_id, sl.item_id, sl.batch_id, greatest(sl.qty - sl.invoiced_qty, 0) AS qty, sl.rate, sl.tp, sl.disc_pct, sl.tax_pct, sl.awh_pct,
+      const lines = await q(sql`SELECT sl.id AS so_line_id, sl.item_id, sl.batch_id, greatest(sl.qty - sl.invoiced_qty, 0) AS qty, sl.rate, sl.tp, sl.disc_pct, sl.tax_pct, sl.awh_pct, sl.custom,
           greatest(sl.bonus_qty - coalesce((SELECT sum(il.bonus_qty) FROM invoice_lines il JOIN sales_invoices i ON i.id = il.invoice_id
             WHERE il.so_line_id = sl.id AND i.status = 'submitted'), 0), 0) AS bonus_qty
         FROM so_lines sl WHERE sl.so_id = ${fromId} ORDER BY sl.id`);
+      // Fixed header amounts (freight…) go on the order's first invoice only.
+      const [{ billed }] = await q<{ billed: number }>(sql`SELECT count(*)::int AS billed FROM sales_invoices WHERE so_id = ${fromId} AND status = 'submitted'`);
+      const hf = (await allFields()).filter((f) => f.scope === "header");
+      const custom = Object.fromEntries(
+        Object.entries((so.custom ?? {}) as Record<string, unknown>).filter(([id]) => {
+          const f = hf.find((x) => String(x.id) === id);
+          return f && !(Number(billed) > 0 && MONEY_ROLES.includes(f.role) && f.type !== "percent");
+        }),
+      );
       return {
-        header: { customerId: so.customer_id, soId: so.id, warehouseId: so.warehouse_id, salespersonId: so.salesperson_id, sourceNo: so.no },
+        header: { customerId: so.customer_id, soId: so.id, warehouseId: so.warehouse_id, salespersonId: so.salesperson_id, sourceNo: so.no, custom },
         lines,
       };
     }
@@ -964,8 +1006,13 @@ export async function grnPrintData(doc: NonNullable<Awaited<ReturnType<typeof ge
       free: n(l.free_qty),
       rejected: n(l.rejected_qty),
       rate: n(l.rate),
+      disc: n(l.disc_pct),
       amount: n(l.amount),
+      custom: (l.custom ?? {}) as CustomValues,
+      charges: (l.charges ?? []) as ChargeSnap[],
     })),
+    ...(await printSetup("grn", head)),
+    subtotal: doc.lines.reduce((t, l) => t + n(l.amount), 0),
     total: n(head.total),
   };
 }
@@ -989,8 +1036,8 @@ export async function invoicePrintData(doc: NonNullable<Awaited<ReturnType<typeo
   const bt = await q<{ line_id: number; batch_no: string | null; expiry: string | null }>(sql`
     SELECT l.id AS line_id,
       coalesce((SELECT string_agg(b.batch_no, ', ' ORDER BY a.id) FROM invoice_line_allocations a JOIN batches b ON b.id = a.batch_id WHERE a.invoice_line_id = l.id), pb.batch_no) AS batch_no,
-      coalesce((SELECT string_agg(to_char(b.expiry_date, 'Mon-YY'), ', ' ORDER BY a.id) FROM invoice_line_allocations a JOIN batches b ON b.id = a.batch_id
-        WHERE a.invoice_line_id = l.id AND b.expiry_date IS NOT NULL), to_char(pb.expiry_date, 'Mon-YY')) AS expiry
+      coalesce((SELECT string_agg(to_char(b.expiry_date, 'MM/YYYY'), ', ' ORDER BY a.id) FROM invoice_line_allocations a JOIN batches b ON b.id = a.batch_id
+        WHERE a.invoice_line_id = l.id AND b.expiry_date IS NOT NULL), to_char(pb.expiry_date, 'MM/YYYY')) AS expiry
     FROM invoice_lines l LEFT JOIN batches pb ON pb.id = l.batch_id WHERE l.invoice_id = ${id}`);
   const s = (v: unknown) => (v === null || v === undefined || v === "" ? null : String(v));
   return {
@@ -1028,8 +1075,12 @@ export async function invoicePrintData(doc: NonNullable<Awaited<ReturnType<typeo
         taxPct: n(l.tax_pct),
         awhPct: n(l.awh_pct),
         amount: n(l.amount),
+        custom: (l.custom ?? {}) as CustomValues,
+        charges: (l.charges ?? []) as ChargeSnap[],
       };
     }),
+    ...(await printSetup("sales_invoice", head)),
+    subtotal: lines.reduce((t, l) => t + n(l.amount), 0),
     total: n(head.total),
     paid: Math.max(0, n(head.total) - n(head.open)),
     due: n(head.open),

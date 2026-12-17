@@ -18,25 +18,53 @@ import { nextNo, SERIES } from "./numbering";
 import { outstanding, postParty, reverseParty } from "./party";
 import { ensureBatch, move, reverseStock } from "./stock";
 import { assert, DomainError, m, r, round2, today, toNum } from "./util";
+import { calcHeader, calcLine, extraFree, type CustomValues, type DocField } from "@/lib/doc-fields";
+import { fieldsOf, valuesFor } from "./doc-fields";
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Date must be YYYY-MM-DD");
 const money = z.coerce.number().min(0);
 
 // ───────────────────────── Purchase Order ─────────────────────────
 
+const customIn = z.record(z.string(), z.unknown()).optional();
+/** Header part: custom header columns, and whether required columns are checked (the form asks for that). */
+const customHead = { custom: customIn, requireFields: z.coerce.boolean().default(false) };
+
+/** Line money with the custom columns of this document: amount, values to save, snapshot, extra free pieces. */
+function priceBuyLine(
+  fields: DocField[],
+  l: { qty: number; rate: number; discPct: number; custom?: unknown },
+  opts: { carried?: CustomValues | null; required?: boolean },
+) {
+  const values = valuesFor(fields, l.custom, { carried: opts.carried, required: opts.required });
+  const c = calcLine({ qty: l.qty, rate: l.rate, discPct: l.discPct, sales: false }, fields, values);
+  return { amount: c.amount, custom: c.values, charges: c.customs, extra: extraFree(fields, values) };
+}
+/** Document total from the lines + header columns. */
+function buyTotal(hf: DocField[], lines: { amount: number; qty: number }[], raw: unknown, opts: { carried?: CustomValues | null; required?: boolean }) {
+  const values = valuesFor(hf, raw, opts);
+  const h = calcHeader(round2(lines.reduce((s, l) => s + l.amount, 0)), lines.reduce((s, l) => s + l.qty, 0), hf, values);
+  return { total: h.total, custom: h.values, charges: h.customs };
+}
+
+const discIn = z.coerce.number().min(0, "Discount can’t be negative").max(100, "Discount can’t be more than 100%").default(0);
+
 export const poInput = z.object({
   supplierId: z.coerce.number().int().positive(),
   warehouseId: z.coerce.number().int().positive(),
   date: isoDate.default(today),
   remarks: z.string().optional().nullable(),
+  ...customHead,
   lines: z
     .array(
       z.object({
         itemId: z.coerce.number().int().positive(),
         qty: z.coerce.number().int("Qty must be whole pieces").min(0),
         rate: money,
+        custom: customIn,
         /** Free pieces under the supplier's scheme. A line can be free-only (qty 0). */
         freeQty: z.coerce.number().int("Free qty must be whole pieces").min(0).default(0),
+        discPct: discIn,
       }),
     )
     .min(1, "Add at least one item")
@@ -66,8 +94,13 @@ export async function otherSupplierId(): Promise<number> {
 export async function createPurchaseOrder(input: unknown) {
   const v = poInput.parse(await withOtherSupplier(input));
   return db.transaction(async (tx) => {
-    const lines = v.lines.map((l) => ({ ...l, amount: round2(l.qty * l.rate) }));
-    const total = round2(lines.reduce((s, l) => s + l.amount, 0));
+    const [lf, hf] = await Promise.all([fieldsOf("purchase_order", "line"), fieldsOf("purchase_order", "header")]);
+    const lines = v.lines.map((l) => {
+      const p = priceBuyLine(lf, l, { required: v.requireFields });
+      return { ...l, freeQty: l.freeQty + p.extra, amount: p.amount, custom: p.custom, charges: p.charges };
+    });
+    const head = buyTotal(hf, lines, v.custom, { required: v.requireFields });
+    const total = head.total;
     const [po] = await tx
       .insert(purchaseOrders)
       .values({
@@ -77,11 +110,13 @@ export async function createPurchaseOrder(input: unknown) {
         warehouseId: v.warehouseId,
         remarks: v.remarks ?? null,
         total: m(total),
+        custom: head.custom,
+        charges: head.charges,
       })
       .returning();
     await tx
       .insert(poLines)
-      .values(lines.map((l) => ({ poId: po.id, itemId: l.itemId, qty: l.qty, freeQty: l.freeQty, rate: r(l.rate), amount: m(l.amount) })));
+      .values(lines.map((l) => ({ poId: po.id, itemId: l.itemId, qty: l.qty, freeQty: l.freeQty, rate: r(l.rate), discPct: String(l.discPct), amount: m(l.amount), custom: l.custom, charges: l.charges })));
     return po;
   });
 }
@@ -111,7 +146,9 @@ export async function createPurchaseOrderReceived(input: unknown) {
   const po = await createPurchaseOrder(v);
   await submitPurchaseOrder(po.id);
   const pls = await db.select().from(poLines).where(eq(poLines.poId, po.id)).orderBy(poLines.id);
+  const poFields = await fieldsOf("purchase_order", "line");
   const grn = await createGrn({
+    custom: po.custom,
     supplierId: po.supplierId,
     poId: po.id,
     warehouseId: po.warehouseId,
@@ -122,8 +159,11 @@ export async function createPurchaseOrderReceived(input: unknown) {
       poLineId: pl.id,
       itemId: pl.itemId,
       qty: pl.qty,
-      freeQty: pl.freeQty,
+      // Free pieces from the order's "Free qty" columns come back through the receipt's own columns.
+      freeQty: Math.max(0, pl.freeQty - extraFree(poFields, pl.custom)),
       rate: toNum(pl.rate),
+      discPct: toNum(pl.discPct),
+      custom: pl.custom,
       rejectedQty: extra[i]?.rejectedQty ?? 0,
       batchNo: extra[i]?.batchNo ?? null,
       expiryDate: extra[i]?.expiryDate || null,
@@ -186,16 +226,19 @@ export const grnInput = z.object({
   date: isoDate.default(today),
   supplierRef: z.string().optional().nullable(),
   remarks: z.string().optional().nullable(),
+  ...customHead,
   lines: z
     .array(
       z.object({
         poLineId: z.coerce.number().int().positive().optional().nullable(),
+        custom: customIn,
         itemId: z.coerce.number().int().positive(),
         qty: z.coerce.number().int().min(0),
         rejectedQty: z.coerce.number().int().min(0).default(0),
         /** Free pieces received under a supplier scheme (stock at zero cost, not billed). */
         freeQty: z.coerce.number().int("Free qty must be whole pieces").min(0).default(0),
         rate: money,
+        discPct: discIn,
         batchNo: z.string().optional().nullable(),
         expiryDate: isoDate.optional().nullable().or(z.literal("").transform(() => null)),
       }),
@@ -208,20 +251,29 @@ export async function createGrn(input: unknown) {
   return db.transaction(async (tx) => {
     const lines = v.lines.filter((l) => l.qty > 0 || l.rejectedQty > 0 || l.freeQty > 0);
     assert(lines.length > 0, "Enter a received, free or rejected qty on at least one line");
+    const [lf, hf] = await Promise.all([fieldsOf("grn", "line"), fieldsOf("grn", "header")]);
+    let pls: (typeof poLines.$inferSelect)[] = [];
+    let poCustom: CustomValues | null = null;
     if (v.poId) {
       const po = await lockPo(tx, v.poId);
       assert(po.status === "submitted" && !po.closed, `${po.no} is not open for receiving`);
       assert(po.supplierId === v.supplierId, `${po.no} belongs to another supplier`);
+      poCustom = po.custom;
       const ids = lines.map((l) => l.poLineId).filter((x): x is number => !!x);
-      const pls = ids.length ? await tx.select().from(poLines).where(inArray(poLines.id, ids)) : [];
+      pls = ids.length ? await tx.select().from(poLines).where(inArray(poLines.id, ids)) : [];
       for (const l of lines) {
         if (!l.poLineId) continue;
         const pl = pls.find((p) => p.id === l.poLineId);
         assert(pl && pl.poId === v.poId && pl.itemId === l.itemId, "GRN line does not match the purchase order");
       }
     }
-    const rows = lines.map((l) => ({ ...l, amount: round2(l.qty * l.rate) }));
-    const total = round2(rows.reduce((s, l) => s + l.amount, 0));
+    const rows = lines.map((l) => {
+      const carried = l.poLineId ? pls.find((p) => p.id === l.poLineId)?.custom : null;
+      const p = priceBuyLine(lf, l, { carried, required: v.requireFields });
+      return { ...l, freeQty: l.freeQty + p.extra, amount: p.amount, custom: p.custom, charges: p.charges };
+    });
+    const head = buyTotal(hf, rows, v.custom, { carried: poCustom, required: v.requireFields });
+    const total = head.total;
     const [g] = await tx
       .insert(grns)
       .values({
@@ -233,6 +285,8 @@ export async function createGrn(input: unknown) {
         supplierRef: v.supplierRef ?? null,
         remarks: v.remarks ?? null,
         total: m(total),
+        custom: head.custom,
+        charges: head.charges,
       })
       .returning();
     await tx.insert(grnLines).values(
@@ -244,7 +298,10 @@ export async function createGrn(input: unknown) {
         rejectedQty: l.rejectedQty,
         freeQty: l.freeQty,
         rate: r(l.rate),
+        discPct: String(l.discPct),
         amount: m(l.amount),
+        custom: l.custom,
+        charges: l.charges,
         batchNo: l.batchNo?.trim() || null,
         expiryDate: l.expiryDate || null,
       })),
@@ -282,7 +339,8 @@ export async function submitGrn(id: number) {
         await tx.update(grnLines).set({ batchId }).where(eq(grnLines.id, line.id));
       }
       const base = { itemId: line.itemId, warehouseId: g.warehouseId, batchId, voucherType: "grn", voucherId: id, voucherLineId: line.id };
-      if (line.qty > 0) await move(tx, { ...base, qty: line.qty, rate: toNum(line.rate) });
+      // Paid pieces go in at what they cost after discounts / taxes / charges on the line.
+      if (line.qty > 0) await move(tx, { ...base, qty: line.qty, rate: toNum(line.amount) / line.qty });
       // Free goods: separate stock entry at zero cost, which lowers the average cost of the item.
       if (line.freeQty > 0) await move(tx, { ...base, qty: line.freeQty, rate: 0 });
     }
@@ -321,8 +379,9 @@ export const billInput = z.object({
   dueDate: isoDate.optional().nullable().or(z.literal("").transform(() => null)),
   supplierBillNo: z.string().optional().nullable(),
   remarks: z.string().optional().nullable(),
+  ...customHead,
   lines: z
-    .array(z.object({ grnLineId: z.coerce.number().int().positive(), qty: z.coerce.number().int().min(0), rate: money }))
+    .array(z.object({ grnLineId: z.coerce.number().int().positive(), qty: z.coerce.number().int().min(0), rate: money, discPct: discIn, custom: customIn }))
     .min(1),
 });
 
@@ -333,15 +392,18 @@ export async function createPurchaseBill(input: unknown) {
     assert(g.status === "submitted", `${g.no} must be submitted before billing`);
     assert(g.supplierId === v.supplierId, `${g.no} belongs to another supplier`);
     const gls = await tx.select().from(grnLines).where(eq(grnLines.grnId, v.grnId));
+    const [lf, hf] = await Promise.all([fieldsOf("purchase_bill", "line"), fieldsOf("purchase_bill", "header")]);
     const lines = v.lines
       .filter((l) => l.qty > 0)
       .map((l) => {
         const gl = gls.find((x) => x.id === l.grnLineId);
         assert(gl, "Bill line does not match the goods receipt");
-        return { ...l, itemId: gl.itemId, amount: round2(l.qty * l.rate) };
+        const p = priceBuyLine(lf, l, { carried: gl.custom, required: v.requireFields });
+        return { ...l, itemId: gl.itemId, amount: p.amount, custom: p.custom, charges: p.charges };
       });
     assert(lines.length > 0, "Enter a qty on at least one line");
-    const total = round2(lines.reduce((s, l) => s + l.amount, 0));
+    const head = buyTotal(hf, lines, v.custom, { carried: g.custom, required: v.requireFields });
+    const total = head.total;
     const [b] = await tx
       .insert(purchaseBills)
       .values({
@@ -353,11 +415,13 @@ export async function createPurchaseBill(input: unknown) {
         supplierBillNo: v.supplierBillNo ?? null,
         remarks: v.remarks ?? null,
         total: m(total),
+        custom: head.custom,
+        charges: head.charges,
       })
       .returning();
     await tx
       .insert(billLines)
-      .values(lines.map((l) => ({ billId: b.id, grnLineId: l.grnLineId, itemId: l.itemId, qty: l.qty, rate: r(l.rate), amount: m(l.amount) })));
+      .values(lines.map((l) => ({ billId: b.id, grnLineId: l.grnLineId, itemId: l.itemId, qty: l.qty, rate: r(l.rate), discPct: String(l.discPct), amount: m(l.amount), custom: l.custom, charges: l.charges })));
     return b;
   });
 }

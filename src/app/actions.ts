@@ -70,6 +70,7 @@ export async function createDocAction(kind: DocKind, input: unknown, submit: boo
   let id: number | undefined;
   try {
     await authorize("admin");
+    if (kind === "grn") return await createGrnsAction(input, submit);
     id = (await CREATE[kind](input)).id;
     let warning: string | undefined;
     if (submit && kind === "sales_order") warning = await submitOrderAndBill(id);
@@ -82,6 +83,24 @@ export async function createDocAction(kind: DocKind, input: unknown, submit: boo
     // The draft was saved even though submit failed: send the user to it with the reason.
     if (id && !res.ok) return { ok: false, error: `Saved as draft, but could not submit: ${res.error}`, id };
     return res;
+  }
+}
+
+/** Goods receipt, split into one per supplier when the lines name different suppliers. */
+async function createGrnsAction(input: unknown, submit: boolean): Promise<ActionResult> {
+  const ids = (await pur.createGrns(input)).map((g) => g.id);
+  let done = 0;
+  try {
+    for (const id of ids) {
+      if (submit) await pur.submitGrn(id);
+      await logDoc(submit ? "submitted" : "created", "grn", id);
+      done++;
+    }
+    return { ok: true, id: ids[0], ids };
+  } catch (e) {
+    const res = toError(e);
+    for (const id of ids.slice(done)) await logDoc("created", "grn", id, undefined, res.ok ? undefined : `Could not submit: ${res.error}`);
+    return res.ok ? res : { ok: false, error: `Saved as draft, but could not submit: ${res.error}`, id: ids[done] };
   }
 }
 

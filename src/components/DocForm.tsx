@@ -34,6 +34,7 @@ import { ExpiryInput } from "./ExpiryInput";
 import { fmtExpiry } from "@/lib/expiry";
 import { Modal } from "./Modal";
 import { locReady, locStale, OrderLocation, readGps, type OrderLoc } from "./OrderLocation";
+import { cn } from "@/lib/utils";
 
 type LineMode = "items" | "grn" | "bill" | "return" | "transfer" | "adjust" | null;
 
@@ -63,6 +64,8 @@ type Line = {
   maxQty: number | null;
   condition: "good" | "damaged";
   dir: "add" | "remove";
+  /** GRN: the supplier this line came from. "" = the receipt supplier. */
+  supplierId: string;
   /** Custom column values, by field id. */
   custom: Record<string, string | boolean>;
 };
@@ -114,6 +117,7 @@ function toOption(kind: QuickKind, r: Record<string, unknown>) {
         has_batch: Boolean(r.hasBatch),
         buy_rate: num(r.buyRate),
         sell_rate: num(r.sellRate),
+        supplier_id: r.supplierId ? Number(r.supplierId) : null,
       } satisfies ItemOpt;
     case "customers":
       return {
@@ -162,6 +166,7 @@ const blankLine = (): Line => ({
   maxQty: null,
   condition: "good",
   dir: "add",
+  supplierId: "",
   custom: {},
 });
 
@@ -270,6 +275,11 @@ export function DocForm({
           tax: Number(l.tax_pct) ? String(Number(l.tax_pct)) : "",
           awh: Number(l.awh_pct) ? String(Number(l.awh_pct)) : "",
           sourceId: Number(l.po_line_id ?? l.grn_line_id ?? l.so_line_id ?? l.invoice_line_id),
+          // GRN: an item with its own supplier starts on that supplier.
+          supplierId: (() => {
+            const sid = kind === "grn" ? itemById.get(itemId)?.supplier_id : null;
+            return sid && String(sid) !== String(ph.supplierId ?? "") ? String(sid) : "";
+          })(),
           maxQty: l.max_qty !== undefined ? Number(l.max_qty) : null,
           ...(() => {
             const f = Math.max(0, Number(l.free_qty ?? 0) - extraFree(lf, l.custom as CustomValues));
@@ -394,6 +404,8 @@ export function DocForm({
       batchId: "",
       tax: it?.sales_tax_pct ? String(it.sales_tax_pct) : "",
       awh: awh ? String(awh) : "",
+      // GRN: an item with its own supplier starts on that supplier.
+      ...(kind === "grn" && { supplierId: it?.supplier_id && String(it.supplier_id) !== head.supplierId ? String(it.supplier_id) : "" }),
     });
   };
 
@@ -499,6 +511,7 @@ export function DocForm({
             batchNo: l.batchNo || null,
             expiryDate: l.expiry || null,
             custom: l.custom,
+            supplierId: (showSupplierCol && l.supplierId) || null,
           })),
           custom: hcustom,
           requireFields: true,
@@ -613,6 +626,13 @@ export function DocForm({
       const made: DocKind = kind === "purchase_order" && receive ? "grn" : kind;
       const res = made === "grn" && kind === "purchase_order" ? await receivePurchaseOrderAction(payload()) : await createDocAction(kind, payload(), submit);
       if (!res.ok && !res.id) return fail(res.error);
+      // GRN split by supplier: several receipts at once; the proof files go on each.
+      if (res.ok && res.ids && res.ids.length > 1) {
+        const failedAll = files.length ? (await Promise.all(res.ids.map((id) => uploadFiles("grn", id, files)))).flat() : [];
+        if (failedAll.length) toast.error(`Saved, but some files did not upload: ${[...new Set(failedAll)].join("; ")}`);
+        else toast.success(`${res.ids.length} goods receipts ${submit ? "saved & confirmed" : "saved as draft"}`);
+        return router.push(docHref("grn"));
+      }
       // The document exists now (submitted, or saved as draft): attach the proof files to it.
       const failed = res.id && files.length ? await uploadFiles(made, res.id, files) : [];
       const msgs = [...(!res.ok ? [res.error] : res.warning ? [res.warning] : []), ...(failed.length ? [`Saved, but some files did not upload: ${failed.join("; ")}`] : [])];
@@ -672,10 +692,18 @@ export function DocForm({
   // Purchase order / GRN: "Other" for a one-off seller. It saves to the supplier named "Other" (made on first use).
   const otherPick = kind === "purchase_order" || kind === "grn";
   const otherValue = String(lists.suppliers.find((s) => isOtherSupplier(s.name))?.id ?? "other");
+  const supplierOpts = (otherPick ? lists.suppliers.filter((s) => !isOtherSupplier(s.name)) : lists.suppliers).map((s) => (
+    <option key={s.id} value={s.id}>
+      {s.name}
+    </option>
+  ));
 
   // ───── columns: order / names / visibility from the layout, plus custom columns ─────
   const layoutKind = isFieldDocKind(kind) ? kind : null;
   const resolved = layoutKind ? resolveColumns(layoutKind, "screen", setup?.layout, allFields) : [];
+  /** GRN: lines can come from different suppliers; each supplier gets its own receipt. */
+  const showSupplierCol = kind === "grn" && resolved.some((c) => c.key === "supplier" && c.show);
+  const receiptCount = kind === "grn" ? new Set(usedLines.map((l) => (showSupplierCol && l.supplierId) || head.supplierId)).size : 1;
   const renamed = new Map(resolved.filter((c) => c.label !== (c.builtin?.label ?? c.field?.label)).map((c) => [c.key, c.label]));
   const shownLineFields = rep ? [] : resolved.filter((c) => c.show && c.field).map((c) => c.field!);
   const colOrder = layoutKind
@@ -685,6 +713,7 @@ export function DocForm({
   const heads: Record<string, ReactNode> = {
     "#": <th className="w-8">#</th>,
     item: H("item", <th className="min-w-56">Item</th>, "min-w-56"),
+    supplier: showSupplierCol ? H("supplier", <th className="min-w-48">Supplier</th>, "min-w-48") : null,
     dir: kind === "stock_adjustment" ? <th className="w-32">Add / Remove</th> : null,
     ctn: H("ctn", <th className="w-20 min-w-20">Ctn</th>, "w-20 min-w-20"),
     pcs: H("pcs", <th className="w-20 min-w-20">Pcs</th>, "w-20 min-w-20"),
@@ -757,7 +786,7 @@ export function DocForm({
               <select
                 className="input"
                 value={head.customerId}
-                disabled={fromSource}
+                disabled={fromSource && kind !== "sales_invoice"}
                 onChange={(e) =>
                   withAdd(
                     "customers",
@@ -781,16 +810,12 @@ export function DocForm({
               <select
                 className="input"
                 value={head.supplierId}
-                disabled={fromSource}
+                disabled={fromSource && kind !== "grn"}
                 onChange={(e) => withAdd("suppliers", (v) => set("supplierId", v), (o) => set("supplierId", String(o.id)))(e.target.value)}
               >
                 <option value="">Select…</option>
                 <option value={ADD}>{QUICK.suppliers.option}</option>
-                {(otherPick ? lists.suppliers.filter((s) => !isOtherSupplier(s.name)) : lists.suppliers).map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
+                {supplierOpts}
                 {otherPick && <option value={otherValue}>Other</option>}
               </select>
             </Fld>
@@ -1001,6 +1026,7 @@ export function DocForm({
                               "items",
                               (v) => setItem(l.key, itemById.get(v), l.rate),
                               (o) => setItem(l.key, o as ItemOpt, l.rate),
+                              !isSale && head.supplierId && head.supplierId !== "other" ? { initial: { supplierId: head.supplierId }, title: QUICK.items.title } : undefined,
                             )(e.target.value)
                           }
                         >
@@ -1030,6 +1056,27 @@ export function DocForm({
                             {hasFree && <MarginChip buy={Number(l.rate) || 0} sell={it.sell_rate} paid={paidOf(l)} free={freeOf(l)} />}
                           </div>
                         )}
+                      </td>
+                    ),
+                    supplier: showSupplierCol && (
+                      <td>
+                        <select
+                          className={cn("input min-w-48", l.supplierId && l.supplierId !== head.supplierId && "border-amber-400 bg-amber-50 dark:bg-amber-500/10")}
+                          aria-label="Supplier"
+                          value={l.supplierId || head.supplierId}
+                          onChange={(e) =>
+                            withAdd(
+                              "suppliers",
+                              (v) => patch(l.key, { supplierId: v === head.supplierId ? "" : v }),
+                              (o) => patch(l.key, { supplierId: String(o.id) }),
+                            )(e.target.value)
+                          }
+                        >
+                          <option value="">Select…</option>
+                          <option value={ADD}>{QUICK.suppliers.option}</option>
+                          {supplierOpts}
+                          <option value={otherValue}>Other</option>
+                        </select>
                       </td>
                     ),
                     dir: kind === "stock_adjustment" && (
@@ -1468,7 +1515,7 @@ export function DocForm({
             )}
             <button type="button" className="btn-primary px-4" disabled={pending || noStock} title={noStock ? "Not enough stock for one or more items" : undefined} onClick={() => save(true)}>
               {pending && <Loader2Icon className="size-4 animate-spin" />}
-              {pending ? "Saving…" : rep ? "Place order" : "Save & Confirm"}
+              {pending ? "Saving…" : rep ? "Place order" : receiptCount > 1 ? `Save & Confirm (${receiptCount})` : "Save & Confirm"}
             </button>
           </div>
         </div>
@@ -1487,6 +1534,7 @@ export function DocForm({
             editId={null}
             territories={lists.territories}
             salespersons={lists.salespersons}
+            suppliers={lists.suppliers}
             customerTypes={options.customerTypes}
             onSaved={onQuickSaved}
             onCancel={closeQuick}

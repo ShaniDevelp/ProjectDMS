@@ -8,7 +8,7 @@ import { requireAdmin } from "@/server/auth/dal";
 import { collectorSalespersonId } from "@/server/collector";
 import { deliveryMen } from "@/server/delivery";
 import { docSetup } from "@/server/doc-fields";
-import { formOptions, lastSupplierOf, prefill } from "@/server/queries";
+import { formOptions, lastSupplierOf, prefill, shortOrderLines } from "@/server/queries";
 
 export default async function NewDocPage({ params, searchParams }: PageProps<"/docs/[kind]/new">) {
   const { kind } = await params;
@@ -55,7 +55,7 @@ export default async function NewDocPage({ params, searchParams }: PageProps<"/d
   }
 
   // "?add=12:50,13:20": start with these items and qty (pcs), e.g. stock a sales order is short of.
-  const addLines =
+  let addLines =
     typeof sp.add === "string"
       ? sp.add
           .split(",")
@@ -63,6 +63,25 @@ export default async function NewDocPage({ params, searchParams }: PageProps<"/d
           .map(([id, q]) => ({ itemId: String(Number(id) || ""), qty: Math.max(0, Math.floor(Number(q) || 0)) }))
           .filter((l) => l.itemId && l.qty > 0)
       : [];
+  // From "Out of stock items": only what is still short now, so the same stock isn't ordered twice.
+  if (kind === "purchase_order" && sp.short === "1" && addLines.length) {
+    const left = new Map<string, number>();
+    for (const l of await shortOrderLines()) left.set(String(l.itemId), (left.get(String(l.itemId)) ?? 0) + l.short);
+    addLines = addLines.map((l) => ({ ...l, qty: Math.min(l.qty, left.get(l.itemId) ?? 0) })).filter((l) => l.qty > 0);
+    if (!addLines.length)
+      return (
+        <>
+          <PageHeader title={`New ${meta.title}`} />
+          <p className="rounded-xl border bg-card px-4 py-5 text-sm text-muted-foreground shadow-xs">
+            These items are already on a purchase order.{" "}
+            <Link className="font-medium text-primary underline underline-offset-2" href={docHref("purchase_order")}>
+              See purchase orders
+            </Link>
+            .
+          </p>
+        </>
+      );
+  }
   const supplierId =
     typeof sp.supplier === "string"
       ? sp.supplier

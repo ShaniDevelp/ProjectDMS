@@ -21,6 +21,8 @@ export const getCurrentUser = cache(async (): Promise<SessionUser | null> => {
   let token: string | undefined;
   try {
     token = (await cookies()).get(SESSION_COOKIE)?.value;
+    // The mobile app sends the same session token as a bearer token instead of a cookie.
+    if (!token) token = (await headers()).get("authorization")?.match(/^Bearer\s+(\S+)$/i)?.[1];
   } catch {
     return null; // not inside a web request (scripts, tests)
   }

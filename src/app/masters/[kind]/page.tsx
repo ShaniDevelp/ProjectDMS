@@ -19,6 +19,7 @@ export default async function MastersPage({ params, searchParams }: PageProps<"/
       sp={sp}
       territories={opts.territories}
       salespersons={opts.salespersons}
+      suppliers={opts.suppliers}
     />
   );
 }

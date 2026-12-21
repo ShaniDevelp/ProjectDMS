@@ -8,6 +8,7 @@ import { MultiSelect } from "@/components/MultiSelect";
 import { EmptyState, NextActionLink, SearchInput } from "@/components/DmsListKit";
 import { BulkBar, RowCheck, SelectAllCheck, SelectionProvider, type OrderRowInfo } from "@/components/OrderSelection";
 import { PrintInvoicesButton } from "@/components/PrintInvoices";
+import { ShortStock } from "@/components/ShortStock";
 import { QuickViewButton } from "@/components/QuickView";
 import { Badge, Card, CustomerLink, Money, PageHeader, Pager, paginate, Summary, TabLink, withParams } from "@/components/ui";
 import { INVOICE_DELIVERY, RETURN_REASON_LABEL, RETURN_STOCK_LABEL, type InvoiceDelivery } from "@/lib/delivery-meta";
@@ -16,7 +17,7 @@ import { requireAdmin } from "@/server/auth/dal";
 import { deliveryMen } from "@/server/delivery";
 import { periodParams, periodPresets, periodText, resolvePeriod } from "@/lib/period";
 import { today } from "@/server/util";
-import { formOptions, listDocs } from "@/server/queries";
+import { formOptions, listDocs, shortOrderLines } from "@/server/queries";
 
 type Row = Awaited<ReturnType<typeof listDocs>>[number];
 
@@ -107,11 +108,12 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
   const isInvoices = false as boolean;
   const isOrders = kind === "sales_order";
   const admin = await requireAdmin();
-  const [all, opts, men, invAll] = await Promise.all([
+  const [all, opts, men, invAll, shortAll] = await Promise.all([
     listDocs(kind),
     formOptions(),
     isOrders ? deliveryMen(admin.distributorId) : Promise.resolve([]),
     isOrders ? listDocs("sales_invoice") : Promise.resolve([] as InvRow[]),
+    isOrders ? shortOrderLines() : Promise.resolve([]),
   ]);
   const invsBySo = new Map<number, InvRow[]>();
   for (const i of invAll) if (i.soId !== null) invsBySo.set(i.soId, [...(invsBySo.get(i.soId) ?? []), i]);
@@ -166,12 +168,14 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
   const delivery = isInvoices && one(sp.delivery) in INVOICE_DELIVERY ? one(sp.delivery) : "";
   /** Sales orders: only those whose location looks wrong. */
   const locFlagged = kind === "sales_order" && one(sp.loc) === "flagged";
+  /** Sales orders: the items their stock can’t cover. */
+  const shortView = isOrders && one(sp.short) === "1";
   // Opening the list shows today. A link that already filters (e.g. ?status=Draft or ?party=7) shows all time.
   const deepLink = Boolean(status || q || party || rep || delivery || locFlagged);
   const range = resolvePeriod(sp, today(), true, deepLink ? "all" : "today");
   const { from, to } = range;
   const sort = one(sp.sort) in SORTS ? one(sp.sort) : "new";
-  const cur = { status, q, party, rep, delivery, loc: locFlagged ? "flagged" : "", ...periodParams(range), sort: sort === "new" ? "" : sort };
+  const cur = { status, q, party, rep, delivery, loc: locFlagged ? "flagged" : "", short: shortView ? "1" : "", ...periodParams(range), sort: sort === "new" ? "" : sort };
   const href = (patch: Record<string, string | number | null>) => withParams(docHref(kind), cur, patch);
 
   const needle = q.toLowerCase();
@@ -186,6 +190,9 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
       (!from || r.date >= from) &&
       (!to || r.date <= to),
   );
+  const matchedIds = new Set(matched.map((r) => r.id));
+  const shortLines = shortAll.filter((l) => matchedIds.has(l.soId));
+  const shortOrders = new Set(shortLines.map((l) => l.soId)).size;
   const rows = matched.filter((r) => !status || r.badge.label === status).sort(SORTS[sort].cmp);
   const pg = paginate(rows, sp.page);
 
@@ -332,7 +339,7 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
           {drafts > 0 && (
             <Summary
               label="Drafts (not submitted)"
-              value={String(drafts)}
+              value={String(drafts)}
               href={href({ status: status === "Draft" ? null : "Draft" })}
               active={status === "Draft"}
             />
@@ -347,15 +354,18 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
             {/* Status tabs */}
             <div className="flex flex-wrap items-center gap-1.5 border-b px-4 py-2.5">
               <span className="mr-1 text-xs font-medium text-muted-foreground">{isInvoices ? "Payment status:" : "Status:"}</span>
-              <TabLink href={href({ status: null })} active={!status} label="All" count={matched.length} />
+              <TabLink href={href({ status: null, short: null })} active={!status && !shortView} label="All" count={matched.length} />
               {[...tabs].map(([label, t]) => (
-                <TabLink key={label} href={href({ status: label })} active={status === label} label={label} count={t.count} />
+                <TabLink key={label} href={href({ status: label, short: null })} active={!shortView && status === label} label={label} count={t.count} />
               ))}
               {kind === "sales_order" && (locFlagged || all.some((r) => r.locFlag)) && (
                 <TabLink href={href({ loc: locFlagged ? null : "flagged", page: null })} active={locFlagged} label="⚠ Location flagged" count={all.filter((r) => r.locFlag).length} />
               )}
+              {isOrders && (shortView || shortOrders > 0) && (
+                <TabLink href={href({ short: shortView ? null : "1", status: null, page: null })} active={shortView} label="Out of stock items" count={shortOrders} />
+              )}
               <span className="ml-auto text-xs text-muted-foreground">
-                {rows.length ? `Showing ${(pg.page - 1) * pg.size + 1}–${Math.min(pg.page * pg.size, rows.length)} of ${rows.length}` : "Nothing to show"}
+                {shortView ? `${shortLines.length} line${shortLines.length === 1 ? "" : "s"}` : rows.length ? `Showing ${(pg.page - 1) * pg.size + 1}–${Math.min(pg.page * pg.size, rows.length)} of ${rows.length}` : "Nothing to show"}
               </span>
             </div>
           </>
@@ -369,6 +379,12 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
               </Link>
             )}
           </EmptyState>
+        ) : shortView ? (
+          shortLines.length ? (
+            <ShortStock key={shortLines.map((l) => l.lineId).join(",")} lines={shortLines} />
+          ) : (
+            <EmptyState icon={SearchXIcon} title="Nothing to show" />
+          )
         ) : rows.length === 0 ? (
           <EmptyState icon={SearchXIcon} title={matched.length || range.period === "all" ? "Nothing matches." : `No ${meta.plural.toLowerCase()} · ${periodText(range)}.`}>
             {range.period !== "all" ? (
@@ -632,7 +648,7 @@ export default async function DocListPage({ params, searchParams }: PageProps<"/
             </table>
           </div>
         )}
-        <Pager page={pg.page} pages={pg.pages} total={pg.total} size={pg.size} href={(p) => href({ page: p })} />
+        {!shortView && <Pager page={pg.page} pages={pg.pages} total={pg.total} size={pg.size} href={(p) => href({ page: p })} />}
       </Card>
       {isOrders && <BulkBar />}
       </SelectionProvider>

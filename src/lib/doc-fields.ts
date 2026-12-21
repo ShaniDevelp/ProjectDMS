@@ -145,7 +145,7 @@ export const BUILTIN_COLS: Record<FieldDocKind, { screen: BuiltinCol[]; print: B
   },
   purchase_order: { screen: PO_SCREEN, print: [] },
   grn: {
-    screen: PO_SCREEN.map((c) => (c.key === "rate" ? B("rate", "Buying rate / pc", "shown") : c)),
+    screen: PO_SCREEN.flatMap((c) => (c.key === "item" ? [c, B("supplier", "Supplier")] : [c])),
     print: [B("sr", "Sr.NO", "fixed"), B("item", "Item Name", "fixed"), B("batch", "Batch No."), B("expiry", "Expiry Date"), B("received", "Received"), B("free", "Free"), B("rejected", "Rejected"), B("rate", "Rate / pc"), B("disc", "Disc %"), B("amount", "Amount", "fixed", true)],
   },
   purchase_bill: { screen: [B("item", "Item", "fixed"), B("ctn", "Ctn", "shown"), B("pcs", "Pcs", "shown"), B("disc", "Disc %"), B("rate", "Rate / pc", "shown"), B("qty", "Qty", "shown"), B("amount", "Amount", "fixed", true)], print: [] },

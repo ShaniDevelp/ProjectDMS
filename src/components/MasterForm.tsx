@@ -67,7 +67,7 @@ type StockOpts = { suppliers: Opt[]; warehouses: Opt[] } | null;
 
 function fields(
   kind: MasterKind,
-  o: { territories: AreaOpt[]; customerTypes: string[]; newItem?: boolean; stock?: StockOpts },
+  o: { territories: AreaOpt[]; customerTypes: string[]; suppliers: Opt[]; newItem?: boolean; stock?: StockOpts },
 ): FieldDef[] {
   const cities = o.territories.filter((t) => !t.parent_id);
   switch (kind) {
@@ -75,6 +75,12 @@ function fields(
       return [
         { k: "name", label: "Item name", type: "text", required: true, placeholder: "e.g. Ivax 2gm" },
         { k: "genericName", label: "Generic name", type: "text", placeholder: "e.g. Ceftriaxone" },
+        {
+          k: "supplierId",
+          label: "Supplier",
+          type: "select",
+          options: [...o.suppliers.filter((x) => x.name.trim().toLowerCase() !== "other").map((x) => ({ value: String(x.id), label: x.name })), { value: "", label: "Other" }],
+        },
         {
           k: "pcsPerCarton",
           label: "Pieces per carton",
@@ -272,6 +278,7 @@ export function MasterForm({
   editId,
   territories,
   customerTypes = [],
+  suppliers = [],
   onSaved,
   onCancel,
   dialog = false,
@@ -286,6 +293,8 @@ export function MasterForm({
   salespersons?: Opt[];
   /** Customer types already used, suggested first. */
   customerTypes?: string[];
+  /** Items: who it is bought from ("Other" when none). */
+  suppliers?: Opt[];
   /** Popup mode: called with the saved row instead of navigating to the master list. */
   onSaved?: (row: Record<string, unknown>) => void;
   onCancel?: () => void;
@@ -301,7 +310,7 @@ export function MasterForm({
   const router = useRouter();
   const newItem = kind === "items" && !editId && !rep;
   const [stockOpts, setStockOpts] = useState<StockOpts>(null);
-  const allDefs = fields(kind, { territories, customerTypes, newItem, stock: stockOpts }).filter((f) => !rep || (REP_FIELDS[kind] ?? []).includes(f.k));
+  const allDefs = fields(kind, { territories, customerTypes, suppliers, newItem, stock: stockOpts }).filter((f) => !rep || (REP_FIELDS[kind] ?? []).includes(f.k));
   const [v, setV] = useState<Vals>(() => {
     const base: Vals = {};
     for (const f of allDefs) {

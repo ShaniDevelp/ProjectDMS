@@ -24,6 +24,12 @@ export const itemInput = z.object({
   code: optText,
   name: z.string().trim().min(1, "Item name is required"),
   genericName: optText,
+  /** "" / "other" = Other (no supplier). Left out (salesperson): Other on a new item, unchanged on an edit. */
+  supplierId: z
+    .union([z.string(), z.number(), z.null()])
+    .optional()
+    .transform((v) => (v === undefined ? undefined : v === null || v === "" || v === "other" ? null : Number(v)))
+    .refine((v) => v === undefined || v === null || (Number.isInteger(v) && v > 0), "Pick a supplier"),
   pcsPerCarton: z.coerce.number().int().min(1).default(1),
   hasBatch: z.coerce.boolean().default(false),
   salesTaxPct: z.coerce.number().min(0, "Sale tax % can’t be negative").max(100, "Sale tax % can’t be more than 100").default(0),
@@ -46,6 +52,10 @@ export async function saveItem(input: unknown, id?: number) {
   const { batchNo, expiryDate, ...v } = itemInput.parse(input);
   // Batch fields only count while the item tracks batches.
   if (v.hasBatch && expiryDate && !batchNo) throw new DomainError("Enter the batch no. for this expiry date");
+  if (v.supplierId) {
+    const [sup] = await db.select({ id: suppliers.id }).from(suppliers).where(eq(suppliers.id, v.supplierId));
+    if (!sup) throw new DomainError("That supplier no longer exists");
+  }
   const row = { ...v, code: v.code || v.name, salesTaxPct: v.salesTaxPct.toFixed(2), buyRate: r(v.buyRate), sellRate: r(v.sellRate) };
   return db.transaction(async (tx) => {
     const saved = id

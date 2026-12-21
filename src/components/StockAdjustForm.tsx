@@ -130,6 +130,7 @@ export function StockAdjustForm({ options, initial }: { options: FormOptions; in
         has_batch: Boolean(row.hasBatch),
         buy_rate: Number(row.buyRate) || 0,
         sell_rate: Number(row.sellRate) || 0,
+        supplier_id: row.supplierId ? Number(row.supplierId) : null,
       };
       setItems((xs) => [...xs, opt].sort((a, b) => a.name.localeCompare(b.name)));
       if (quick.lineKey) patch(quick.lineKey, { itemId: String(id), batchId: "" });
@@ -467,6 +468,7 @@ export function StockAdjustForm({ options, initial }: { options: FormOptions; in
             editId={null}
             territories={options.territories}
             salespersons={options.salespersons}
+            suppliers={options.suppliers}
             onSaved={onQuickSaved}
             onCancel={closeQuick}
           />

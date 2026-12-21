@@ -385,8 +385,8 @@ export async function lastSupplierOf(itemIds: number[]): Promise<string | undefi
 
 export async function formOptions() {
   const [items, customers, suppliers, warehouses, salespersons, territories, stock, batches, customerTypes, allBatches] = await Promise.all([
-    q<{ id: number; code: string; name: string; generic_name: string | null; pcs_per_carton: number; has_batch: boolean; buy_rate: string; sell_rate: string; sales_tax_pct: string }>(
-      sql`SELECT id, code, name, generic_name, pcs_per_carton, has_batch, buy_rate, sell_rate, sales_tax_pct FROM items WHERE active ORDER BY name`,
+    q<{ id: number; code: string; name: string; generic_name: string | null; pcs_per_carton: number; has_batch: boolean; buy_rate: string; sell_rate: string; sales_tax_pct: string; supplier_id: number | null }>(
+      sql`SELECT id, code, name, generic_name, pcs_per_carton, has_batch, buy_rate, sell_rate, sales_tax_pct, supplier_id FROM items WHERE active ORDER BY name`,
     ),
     q<{ id: number; name: string; salesperson_id: number | null; credit_limit: string | null; credit_days: number; balance: string; awh_pct: string; customer_type: string | null }>(
       sql`SELECT c.id, c.name, ${shopRepIdSql()} AS salesperson_id, c.credit_limit, c.credit_days, c.awh_pct, c.customer_type,
@@ -927,11 +927,12 @@ export async function mastersList(kind: string) {
         ) od ON true
         ORDER BY c.name`);
     case "items":
-      return q(sql`SELECT it.*, coalesce(sb.qty, 0)::int AS stock, coalesce(sb.value, 0) AS stock_value,
+      return q(sql`SELECT it.*, sup.name AS supplier_name, coalesce(sb.qty, 0)::int AS stock, coalesce(sb.value, 0) AS stock_value,
           (SELECT max(i.date)::text FROM invoice_lines l JOIN sales_invoices i ON i.id = l.invoice_id WHERE l.item_id = it.id AND i.status = 'submitted') AS last_sale,
           (SELECT coalesce(sum(l.qty), 0)::int FROM invoice_lines l JOIN sales_invoices i ON i.id = l.invoice_id
             WHERE l.item_id = it.id AND i.status = 'submitted' AND i.date >= current_date - 30) AS sold_30d
         FROM items it
+        LEFT JOIN suppliers sup ON sup.id = it.supplier_id
         LEFT JOIN (SELECT item_id, sum(qty) AS qty, sum(value) AS value FROM stock_balances GROUP BY item_id) sb ON sb.item_id = it.id
         ORDER BY it.name`);
     case "suppliers":
@@ -1088,3 +1089,58 @@ export async function invoicePrintData(doc: NonNullable<Awaited<ReturnType<typeo
     remarks: s(head.remarks),
   };
 }
+
+/**
+ * Open sales-order lines that the stock can't cover. Stock in the order's warehouse, plus what open purchase
+ * orders (draft or confirmed) still bring there, goes to the oldest orders first; `short` is the pieces still
+ * missing on each line (free pieces included). Once a purchase order covers a line, it drops off.
+ */
+export async function shortOrderLines() {
+  const rows = await q(sql`
+    WITH pend AS (
+      SELECT so.id AS so_id, so.no, so.date::text AS date, so.warehouse_id, c.id AS customer_id, c.name AS customer,
+             so.salesperson_id, sp.name AS rep, l.id AS line_id, l.item_id, it.name AS item, it.code, it.pcs_per_carton,
+             (l.qty - l.invoiced_qty) + CASE WHEN l.invoiced_qty = 0 THEN l.bonus_qty ELSE 0 END AS need
+      FROM so_lines l
+      JOIN sales_orders so ON so.id = l.so_id
+      JOIN customers c ON c.id = so.customer_id
+      JOIN items it ON it.id = l.item_id
+      LEFT JOIN salespersons sp ON sp.id = so.salesperson_id
+      WHERE so.status = 'submitted' AND NOT so.closed AND l.qty > l.invoiced_qty
+    ),
+    stk AS (SELECT item_id, warehouse_id, sum(qty) AS qty FROM stock_balances GROUP BY 1, 2),
+    onpo AS (
+      SELECT pl.item_id, po.warehouse_id, sum(pl.qty - pl.received_qty) AS qty
+      FROM po_lines pl JOIN purchase_orders po ON po.id = pl.po_id
+      WHERE po.status IN ('draft', 'submitted') AND NOT po.closed AND pl.qty > pl.received_qty
+      GROUP BY 1, 2
+    ),
+    run AS (
+      SELECT p.*, greatest(coalesce(s.qty, 0), 0) AS stock, coalesce(o.qty, 0) AS on_po,
+             sum(p.need) OVER (PARTITION BY p.item_id, p.warehouse_id ORDER BY p.date, p.so_id, p.line_id) AS cum
+      FROM pend p
+      LEFT JOIN stk s ON s.item_id = p.item_id AND s.warehouse_id = p.warehouse_id
+      LEFT JOIN onpo o ON o.item_id = p.item_id AND o.warehouse_id = p.warehouse_id
+    )
+    SELECT *, least(need, cum - stock - on_po) AS short FROM run WHERE cum > stock + on_po
+    ORDER BY date DESC, so_id DESC, line_id`);
+  return rows.map((r) => ({
+    soId: n(r.so_id),
+    no: String(r.no),
+    date: String(r.date),
+    customerId: n(r.customer_id),
+    customer: String(r.customer),
+    repId: r.salesperson_id === null ? null : n(r.salesperson_id),
+    rep: r.rep === null ? null : String(r.rep),
+    lineId: n(r.line_id),
+    itemId: n(r.item_id),
+    item: String(r.item),
+    code: String(r.code ?? ""),
+    pcsPerCarton: n(r.pcs_per_carton),
+    need: n(r.need),
+    stock: n(r.stock),
+    onPo: n(r.on_po),
+    short: n(r.short),
+  }));
+}
+export type ShortLine = Awaited<ReturnType<typeof shortOrderLines>>[number];

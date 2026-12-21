@@ -1,0 +1,2 @@
+ALTER TABLE "items" ADD COLUMN "supplier_id" integer;--> statement-breakpoint
+ALTER TABLE "items" ADD CONSTRAINT "items_supplier_id_suppliers_id_fk" FOREIGN KEY ("supplier_id") REFERENCES "public"."suppliers"("id") ON DELETE set null ON UPDATE no action;

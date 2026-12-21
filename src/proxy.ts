@@ -14,7 +14,9 @@ export function proxy(req: NextRequest) {
   // The root layout reads this to decide between the app shell and the bare public pages.
   headers.set("x-pathname", pathname + search);
 
-  if (!isPublicPath(pathname) && !req.cookies.has(SESSION_COOKIE)) {
+  // Mobile app API: bearer token, checked by each route handler.
+  const mobileApi = pathname === "/api/m" || pathname.startsWith("/api/m/");
+  if (!mobileApi && !isPublicPath(pathname) && !req.cookies.has(SESSION_COOKIE)) {
     if (pathname.startsWith("/api/")) return NextResponse.json({ error: "Please sign in" }, { status: 401 });
     const url = new URL("/login", req.url);
     if (pathname !== "/") url.searchParams.set("next", pathname + search);

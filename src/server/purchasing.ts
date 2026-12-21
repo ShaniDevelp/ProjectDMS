@@ -231,6 +231,8 @@ export const grnInput = z.object({
     .array(
       z.object({
         poLineId: z.coerce.number().int().positive().optional().nullable(),
+        /** Who this line came from, when not the receipt supplier. The receipt is split by supplier. */
+        supplierId: z.coerce.number().int().positive().optional().nullable(),
         custom: customIn,
         itemId: z.coerce.number().int().positive(),
         qty: z.coerce.number().int().min(0),
@@ -247,17 +249,44 @@ export const grnInput = z.object({
 });
 
 export async function createGrn(input: unknown) {
-  const v = grnInput.parse(await withOtherSupplier(input));
+  return (await createGrns(input))[0];
+}
+
+/**
+ * Goods receipt(s): one per supplier when the lines name different suppliers, all from the same
+ * purchase order. Document-level charges carried from the order go on the first one only.
+ */
+export async function createGrns(input: unknown) {
+  const raw = (await withOtherSupplier(input)) as Record<string, unknown> | null;
+  const rawLines = Array.isArray(raw?.lines) ? (raw.lines as Record<string, unknown>[]) : [];
+  const other = rawLines.some((l) => l?.supplierId === OTHER_SUPPLIER) ? await otherSupplierId() : null;
+  const v = grnInput.parse(raw && { ...raw, lines: rawLines.map((l) => (l?.supplierId === OTHER_SUPPLIER ? { ...l, supplierId: other } : l)) });
+  const lines = v.lines.filter((l) => l.qty > 0 || l.rejectedQty > 0 || l.freeQty > 0);
+  assert(lines.length > 0, "Enter a received, free or rejected qty on at least one line");
+  const groups = new Map<number, typeof lines>();
+  for (const l of lines) {
+    const sid = l.supplierId ?? v.supplierId;
+    groups.set(sid, [...(groups.get(sid) ?? []), l]);
+  }
   return db.transaction(async (tx) => {
-    const lines = v.lines.filter((l) => l.qty > 0 || l.rejectedQty > 0 || l.freeQty > 0);
-    assert(lines.length > 0, "Enter a received, free or rejected qty on at least one line");
+    const ids = [...groups.keys()];
+    const found = await tx.select({ id: suppliers.id }).from(suppliers).where(inArray(suppliers.id, ids));
+    assert(found.length === ids.length, "That supplier no longer exists");
+    const out: (typeof grns.$inferSelect)[] = [];
+    for (const [supplierId, ls] of groups) out.push(await grnTx(tx, { ...v, supplierId, lines: ls }, out.length === 0));
+    return out;
+  });
+}
+
+async function grnTx(tx: Tx, v: z.infer<typeof grnInput>, first: boolean) {
+  {
+    const lines = v.lines;
     const [lf, hf] = await Promise.all([fieldsOf("grn", "line"), fieldsOf("grn", "header")]);
     let pls: (typeof poLines.$inferSelect)[] = [];
     let poCustom: CustomValues | null = null;
     if (v.poId) {
       const po = await lockPo(tx, v.poId);
       assert(po.status === "submitted" && !po.closed, `${po.no} is not open for receiving`);
-      assert(po.supplierId === v.supplierId, `${po.no} belongs to another supplier`);
       poCustom = po.custom;
       const ids = lines.map((l) => l.poLineId).filter((x): x is number => !!x);
       pls = ids.length ? await tx.select().from(poLines).where(inArray(poLines.id, ids)) : [];
@@ -272,7 +301,7 @@ export async function createGrn(input: unknown) {
       const p = priceBuyLine(lf, l, { carried, required: v.requireFields });
       return { ...l, freeQty: l.freeQty + p.extra, amount: p.amount, custom: p.custom, charges: p.charges };
     });
-    const head = buyTotal(hf, rows, v.custom, { carried: poCustom, required: v.requireFields });
+    const head = buyTotal(hf, rows, first ? v.custom : {}, { carried: first ? poCustom : null, required: v.requireFields });
     const total = head.total;
     const [g] = await tx
       .insert(grns)
@@ -307,7 +336,7 @@ export async function createGrn(input: unknown) {
       })),
     );
     return g;
-  });
+  }
 }
 
 async function lockGrn(tx: Tx, id: number) {

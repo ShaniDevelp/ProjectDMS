@@ -2,6 +2,7 @@ import "server-only";
 import { sql } from "drizzle-orm";
 import { db } from "@/db";
 import { userNotifications } from "@/db/schema";
+import { pushToUser } from "./push";
 
 export type MyNotification = { id: number; at: string; title: string; body: string | null; href: string | null; read: boolean };
 
@@ -12,6 +13,7 @@ export async function notifyUser(userId: number, n: { title: string; body?: stri
   } catch (err) {
     console.error("notification failed", err);
   }
+  await pushToUser(userId, n);
 }
 
 /** The person's latest notifications and how many are unread. Only ever their own. */

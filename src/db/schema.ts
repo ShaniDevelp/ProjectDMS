@@ -14,6 +14,7 @@ import {
   index,
   customType,
   jsonb,
+  type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import type { ChargeSnap, CustomValues, DocLayout, FieldConfig } from "@/lib/doc-fields";
@@ -85,6 +86,8 @@ export const sessions = pgTable(
     tokenHash: text("token_hash").notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     userAgent: text("user_agent"),
+    /** Mobile app: Expo push token of the phone signed in with this session. */
+    pushToken: text("push_token"),
     createdAt: createdAt(),
   },
   (t) => [uniqueIndex("sessions_token_uq").on(t.tokenHash), index("sessions_user_idx").on(t.userId)],
@@ -156,6 +159,8 @@ export const items = pgTable("items", {
   name: text("name").notNull(),
   /** Generic (salt) name, e.g. "Ceftriaxone" for "Ivax 2gm". */
   genericName: text("generic_name"),
+  /** Who we usually buy it from; null = "Other". Groups the Items list. */
+  supplierId: integer("supplier_id").references((): AnyPgColumn => suppliers.id, { onDelete: "set null" }),
   pcsPerCarton: integer("pcs_per_carton").notNull().default(1),
   hasBatch: boolean("has_batch").notNull().default(false),
   /** Sale tax % charged on this item (0 for most medicines). */

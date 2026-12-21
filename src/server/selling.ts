@@ -397,7 +397,6 @@ export async function createSalesInvoice(input: unknown) {
         }),
       );
       assert(so.status === "submitted" && !so.closed, `${so.no} is not open for invoicing`);
-      assert(so.customerId === v.customerId, `${so.no} belongs to another customer`);
       const given = await tx
         .select({ id: invoiceLines.soLineId, b: sql<number>`coalesce(sum(${invoiceLines.bonusQty}), 0)::int` })
         .from(invoiceLines)

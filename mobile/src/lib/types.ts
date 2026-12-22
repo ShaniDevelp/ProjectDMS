@@ -55,8 +55,12 @@ export type Shop = {
 export type Area = { id: number; name: string; parentId: number | null };
 
 export type OrderOptions = {
-  shops: { id: number; name: string; creditLimit: number | null; balance: number }[];
-  items: { id: number; name: string; code: string; genericName: string | null; pcsPerCarton: number; rate: number; taxPct: number; stock: number }[];
+  shops: { id: number; name: string; creditLimit: number | null; balance: number; awhPct: number }[];
+  items: { id: number; name: string; code: string; genericName: string | null; pcsPerCarton: number; rate: number; taxPct: number }[];
+  warehouses: { id: number; name: string; kind: string }[];
+  stock: { itemId: number; warehouseId: number; qty: number }[];
+  /** Order line columns as the admin set them up on the website (label, shown or not). */
+  columns: { key: string; label: string; show: boolean }[];
   customerTypes: string[];
 };
 

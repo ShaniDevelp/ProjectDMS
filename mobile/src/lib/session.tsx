@@ -13,6 +13,8 @@ type Session = {
   isLoading: boolean;
   signIn: (email: string, password: string, role?: Role) => Promise<SignInResult>;
   signOut: () => Promise<void>;
+  /** Move this session to the other app role; the screens change with it. */
+  switchRole: (role: Role) => Promise<string | null>;
 };
 
 const SessionContext = createContext<Session | null>(null);
@@ -76,6 +78,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     await clear();
   }, [clear]);
 
-  const value = useMemo(() => ({ me, isLoading, signIn, signOut }), [me, isLoading, signIn, signOut]);
+  const switchRole = useCallback(async (role: Role): Promise<string | null> => {
+    try {
+      await api("/switch-role", { body: { role } });
+      setMe(await api<Me>("/me"));
+      return null;
+    } catch (e) {
+      return e instanceof Error ? e.message : "Could not switch";
+    }
+  }, []);
+
+  const value = useMemo(() => ({ me, isLoading, signIn, signOut, switchRole }), [me, isLoading, signIn, signOut, switchRole]);
   return <SessionContext value={value}>{children}</SessionContext>;
 }

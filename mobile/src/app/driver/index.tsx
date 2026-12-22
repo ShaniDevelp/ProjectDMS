@@ -2,10 +2,12 @@ import { Ionicons } from "@expo/vector-icons";
 import { router } from "expo-router";
 import { useState } from "react";
 import { Alert, Linking, Pressable, Text, View } from "react-native";
+import { RoleSwitch } from "@/components/notices";
 import { Badge, Button, C, Card, Empty, ErrorView, Loading, Muted, Page, Stat, Title } from "@/components/ui";
 import { useLoad } from "@/hooks/use-load";
 import { api } from "@/lib/api";
 import { money } from "@/lib/format";
+import { useSession } from "@/lib/session";
 import type { Stop, Stops, Tone } from "@/lib/types";
 
 const STATUS: Record<Stop["status"], { label: string; tone: Tone }> = {
@@ -18,6 +20,7 @@ const STATUS: Record<Stop["status"], { label: string; tone: Tone }> = {
 };
 
 export default function DriverHome() {
+  const { me } = useSession();
   const { data, error, refreshing, reload } = useLoad<Stops>("/delivery/stops");
   const [busy, setBusy] = useState(false);
   if (!data) return error ? <ErrorView message={error} onRetry={reload} /> : <Loading />;
@@ -37,6 +40,13 @@ export default function DriverHome() {
 
   return (
     <Page refreshing={refreshing} onRefresh={reload}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+        <View style={{ flex: 1, gap: 2 }}>
+          <Text style={{ fontSize: 22, fontWeight: "800", color: C.text }}>Salam, {me?.name.split(" ")[0]}</Text>
+          <Muted>{me?.business}</Muted>
+        </View>
+        <RoleSwitch />
+      </View>
       <View style={{ flexDirection: "row", gap: 12 }}>
         <Stat label={`To collect · ${data.open.length} stops`} value={money(data.toCollect)} />
         <Stat label="Collected today" value={money(data.collectedToday)} tone={C.green} />

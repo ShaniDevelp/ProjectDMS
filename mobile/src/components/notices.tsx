@@ -1,13 +1,13 @@
 import { Ionicons } from "@expo/vector-icons";
 import { router } from "expo-router";
-import { useEffect } from "react";
-import { Alert, Pressable, Text, View } from "react-native";
+import { useEffect, useState } from "react";
+import { ActivityIndicator, Alert, Pressable, Text, View } from "react-native";
 import { useLoad } from "@/hooks/use-load";
 import { api } from "@/lib/api";
 import { dateTime } from "@/lib/format";
 import { appPathFor } from "@/lib/push";
 import { useSession } from "@/lib/session";
-import type { Notice } from "@/lib/types";
+import type { Notice, Role } from "@/lib/types";
 import { C, Card, Empty, ErrorView, Loading, Muted, Page } from "./ui";
 
 /** My notifications, newest first. Opening the list marks them read. */
@@ -57,6 +57,45 @@ export function SignOutButton() {
       }
     >
       <Ionicons name="log-out-outline" size={24} color={C.text} />
+    </Pressable>
+  );
+}
+
+const ROLE_NAME: Record<Role, string> = { salesperson: "Salesperson", delivery: "Delivery" };
+
+/** For a login with both app roles: one tap moves to the other role's screens. */
+export function RoleSwitch() {
+  const { me, switchRole } = useSession();
+  const [busy, setBusy] = useState(false);
+  const other = (["salesperson", "delivery"] as Role[]).find((r) => r !== me?.role && me?.roles.includes(r));
+  if (!me || !other) return null;
+  const go = async () => {
+    setBusy(true);
+    const err = await switchRole(other);
+    setBusy(false);
+    if (err) Alert.alert("Could not switch", err);
+    else router.replace("/");
+  };
+  return (
+    <Pressable
+      onPress={go}
+      disabled={busy}
+      accessibilityLabel={`Switch to ${ROLE_NAME[other]}`}
+      style={({ pressed }) => ({
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+        paddingHorizontal: 12,
+        height: 36,
+        borderRadius: 10,
+        borderWidth: 1,
+        borderColor: C.border,
+        backgroundColor: pressed ? C.bg : C.card,
+        opacity: busy ? 0.6 : 1,
+      })}
+    >
+      {busy ? <ActivityIndicator size="small" color={C.primary} /> : <Ionicons name="swap-horizontal" size={18} color={C.primary} />}
+      <Text style={{ fontWeight: "700", color: C.text }}>{ROLE_NAME[other]}</Text>
     </Pressable>
   );
 }

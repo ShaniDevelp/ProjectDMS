@@ -1,5 +1,6 @@
 import { router } from "expo-router";
 import { Text, View } from "react-native";
+import { RoleSwitch } from "@/components/notices";
 import { Badge, Button, C, Card, ErrorView, Loading, Muted, Page, Row, Stat, Title } from "@/components/ui";
 import { useLoad } from "@/hooks/use-load";
 import { money, qty } from "@/lib/format";
@@ -14,9 +15,12 @@ export default function RepHome() {
 
   return (
     <Page refreshing={refreshing} onRefresh={reload}>
-      <View style={{ gap: 2 }}>
-        <Text style={{ fontSize: 22, fontWeight: "800", color: C.text }}>Salam, {me?.name.split(" ")[0]}</Text>
-        <Muted>{me?.business}</Muted>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+        <View style={{ flex: 1, gap: 2 }}>
+          <Text style={{ fontSize: 22, fontWeight: "800", color: C.text }}>Salam, {me?.name.split(" ")[0]}</Text>
+          <Muted>{me?.business}</Muted>
+        </View>
+        <RoleSwitch />
       </View>
       <Button title="New order" icon="add-circle-outline" onPress={() => router.push("/rep/new-order")} />
 

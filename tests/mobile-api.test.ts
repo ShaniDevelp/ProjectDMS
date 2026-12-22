@@ -20,6 +20,7 @@ import { GET as options } from "@/app/api/m/rep/options/route";
 import { GET as orders, POST as newOrder } from "@/app/api/m/rep/orders/route";
 import { GET as order } from "@/app/api/m/rep/orders/[id]/route";
 import { GET as stops } from "@/app/api/m/delivery/stops/route";
+import { POST as switchRole } from "@/app/api/m/switch-role/route";
 import { pushToUser } from "@/server/push";
 
 const PASSWORD = "correct horse battery";
@@ -73,6 +74,47 @@ describe("mobile app API", () => {
     expect(await read(await newOrder(post({ customerId: s.shop.id, location: here, lines: [] })))).toMatchObject({ status: 400, data: { error: expect.any(String) } });
     // Not a delivery man.
     expect((await stops()).status).toBe(403);
+  });
+
+  it("switches a two-role login between salesperson and delivery", async () => {
+    const [d] = await authDb.select().from(distributors);
+    const both = (await makeUser(d.id, { role: "salesperson", roles: ["salesperson", "delivery"], salespersonId: s.ali.id })).email;
+    expect((await read(await login(post({ email: both, password: PASSWORD })))).data).toEqual({ choose: ["salesperson", "delivery"] });
+    const r = await read(await login(post({ email: both, password: PASSWORD, role: "salesperson" })));
+    req.bearer = r.data.token;
+    expect((await stops()).status).toBe(403);
+
+    expect(await read(await switchRole(post({ role: "delivery" })))).toEqual({ status: 200, data: { role: "delivery" } });
+    expect((await read(await me())).data.role).toBe("delivery");
+    expect((await stops()).status).toBe(200);
+    expect((await options()).status).toBe(403);
+
+    // Not one of this login's roles.
+    expect((await switchRole(post({ role: "admin" }))).status).toBe(400);
+    expect((await read(await switchRole(post({ role: "salesperson" })))).data.role).toBe("salesperson");
+    expect((await options()).status).toBe(200);
+  });
+
+  it("gives the order screen the website's columns and books bonus, T.P and taxes", async () => {
+    await signIn(repEmail);
+    const opts = (await read(await options())).data;
+    expect(opts.columns.map((c: { key: string }) => c.key)).toEqual(["ctn", "pcs", "bonus", "rate", "disc", "net_rate", "tax", "awh", "qty", "amount"]);
+    expect(opts.warehouses.map((w: { id: number }) => w.id)).toContain(s.godown.id);
+
+    const here = { type: "gps", lat: 31.520412, lng: 74.358749, accuracy: 15, capturedAt: Date.now() };
+    const made = await read(
+      await newOrder(
+        post({
+          customerId: s.shop.id,
+          warehouseId: s.godown.id,
+          location: here,
+          lines: [{ itemId: s.tea.id, qty: 12, tp: 900, discPct: 10, taxPct: 17, awhPct: 0.5, bonusQty: 2 }],
+        }),
+      ),
+    );
+    expect(made.status).toBe(200);
+    // 12 × 900 less 10% = 9,720; + 17% tax 1,652.40; + 0.5% AWH on both 56.86.
+    expect((await read(await order(new Request("http://x"), ctx(made.data.id)))).data).toMatchObject({ total: 11429.26 });
   });
 
   it("keeps admins out and lets a delivery man see his stops", async () => {

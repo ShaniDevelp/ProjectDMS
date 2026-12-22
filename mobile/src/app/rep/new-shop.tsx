@@ -42,7 +42,8 @@ export default function NewShop() {
         <Input value={f.name} onChangeText={set("name")} />
       </Field>
       <Field label="Type *">
-        <Chips options={types.map((t) => [t, t] as const)} value={f.customerType || null} onChange={set("customerType")} />
+        <Chips options={types.map((t) => [t, t] as const)} value={types.includes(f.customerType) ? f.customerType : null} onChange={set("customerType")} />
+        <Input value={f.customerType} onChangeText={set("customerType")} placeholder="Other type" />
       </Field>
       {areas.length > 0 && (
         <Field label="Area *">

@@ -13,6 +13,7 @@ export function Picker<T extends { id: number }>({
   render,
   onPick,
   onClose,
+  action,
 }: {
   visible: boolean;
   title: string;
@@ -21,6 +22,8 @@ export function Picker<T extends { id: number }>({
   render: (x: T) => ReactNode;
   onPick: (x: T) => void;
   onClose: () => void;
+  /** A row above the list, e.g. "+ New item"; gets what was typed in the search box. */
+  action?: { label: string; onPress: (typed: string) => void };
 }) {
   const [q, setQ] = useState("");
   const needle = q.trim().toLowerCase();
@@ -42,6 +45,21 @@ export function Picker<T extends { id: number }>({
           keyExtractor={(x) => String(x.id)}
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={{ padding: 16, gap: 8 }}
+          ListHeaderComponent={
+            action ? (
+              <Pressable
+                onPress={() => {
+                  const typed = q.trim();
+                  setQ("");
+                  action.onPress(typed);
+                }}
+                style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 8, borderRadius: 12, borderWidth: 1, borderStyle: "dashed", borderColor: C.primary, padding: 14, opacity: pressed ? 0.6 : 1 })}
+              >
+                <Ionicons name="add-circle-outline" size={20} color={C.primary} />
+                <Text style={{ color: C.primary, fontWeight: "700" }}>{action.label}</Text>
+              </Pressable>
+            ) : undefined
+          }
           ListEmptyComponent={<Empty icon="search-outline" title="Nothing found" />}
           renderItem={({ item }) => (
             <Pressable

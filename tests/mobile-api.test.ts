@@ -21,6 +21,7 @@ import { GET as orders, POST as newOrder } from "@/app/api/m/rep/orders/route";
 import { GET as order } from "@/app/api/m/rep/orders/[id]/route";
 import { GET as stops } from "@/app/api/m/delivery/stops/route";
 import { POST as switchRole } from "@/app/api/m/switch-role/route";
+import { POST as newItem } from "@/app/api/m/rep/items/route";
 import { pushToUser } from "@/server/push";
 
 const PASSWORD = "correct horse battery";
@@ -115,6 +116,22 @@ describe("mobile app API", () => {
     expect(made.status).toBe(200);
     // 12 × 900 less 10% = 9,720; + 17% tax 1,652.40; + 0.5% AWH on both 56.86.
     expect((await read(await order(new Request("http://x"), ctx(made.data.id)))).data).toMatchObject({ total: 11429.26 });
+  });
+
+  it("lets a salesperson add a new item and order it", async () => {
+    await signIn(repEmail);
+    const item = await read(await newItem(post({ name: "Ivax 2gm", genericName: "Ceftriaxone", pcsPerCarton: 10, sellRate: 250, hasBatch: true })));
+    expect(item).toMatchObject({ status: 200, data: { id: expect.any(Number), name: "Ivax 2gm", genericName: "Ceftriaxone", pcsPerCarton: 10, rate: 250 } });
+    expect((await read(await options())).data.items.map((i: { id: number }) => i.id)).toContain(item.data.id);
+    expect((await newItem(post({ name: "" }))).status).toBe(400);
+
+    const here = { type: "gps", lat: 31.520412, lng: 74.358749, accuracy: 15, capturedAt: Date.now() };
+    const made = await read(await newOrder(post({ customerId: s.shop.id, location: here, lines: [{ itemId: item.data.id, qty: 10 }] })));
+    expect((await read(await order(new Request("http://x"), ctx(made.data.id)))).data).toMatchObject({ total: 2500 });
+    // Not for delivery men.
+    req.bearer = undefined;
+    await signIn(driverEmail);
+    expect((await newItem(post({ name: "X" }))).status).toBe(403);
   });
 
   it("keeps admins out and lets a delivery man see his stops", async () => {

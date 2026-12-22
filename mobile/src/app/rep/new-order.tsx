@@ -3,6 +3,7 @@ import * as Location from "expo-location";
 import { router, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert, Pressable, Text, View } from "react-native";
+import { NewItemSheet } from "@/components/new-item";
 import { Picker } from "@/components/picker";
 import { Button, C, Card, Chips, ErrorBox, ErrorView, Field, Input, Loading, Muted, Page, Row, Title } from "@/components/ui";
 import { useLoad } from "@/hooks/use-load";
@@ -57,6 +58,9 @@ export default function NewOrder() {
   const [lines, setLines] = useState<Line[]>([]);
   const [remarks, setRemarks] = useState("");
   const [pick, setPick] = useState<"shop" | "item" | null>(null);
+  /** Name typed in the item search when "+ New item" was tapped; null while the form is closed. */
+  const [newItem, setNewItem] = useState<string | null>(null);
+  const [added, setAdded] = useState<Item[]>([]);
   const [gps, setGps] = useState<Gps | null>(null);
   const [gpsState, setGpsState] = useState<"reading" | "ok" | "denied" | "failed">("reading");
   const [manual, setManual] = useState<string | null>(null);
@@ -99,6 +103,7 @@ export default function NewOrder() {
     [o, warehouse],
   );
   const total = useMemo(() => lines.reduce((t, l) => t + calc(l).amount, 0), [lines]);
+  const items = useMemo(() => [...added.filter((a) => !o?.items.some((i) => i.id === a.id)), ...(o?.items ?? [])], [added, o]);
   if (!o) return error ? <ErrorView message={error} onRetry={reload} /> : <Loading />;
 
   const cols = new Map((o.columns?.length ? o.columns : DEFAULT_COLS).map((c) => [c.key, c]));
@@ -322,6 +327,13 @@ export default function NewOrder() {
         search={(x) => x.name}
         onClose={() => setPick(null)}
         onPick={(x) => pickShop(x.id)}
+        action={{
+          label: "New shop",
+          onPress: () => {
+            setPick(null);
+            router.push("/rep/new-shop");
+          },
+        }}
         render={(x) => (
           <View style={{ gap: 2 }}>
             <Text style={{ fontWeight: "700", color: C.text }}>{x.name}</Text>
@@ -332,16 +344,33 @@ export default function NewOrder() {
       <Picker
         visible={pick === "item"}
         title="Add item"
-        items={o.items}
+        items={items}
         search={(x) => `${x.name} ${x.code} ${x.genericName ?? ""}`}
         onClose={() => setPick(null)}
         onPick={addItem}
+        action={{
+          label: "New item",
+          onPress: (typed) => {
+            setPick(null);
+            setNewItem(typed);
+          },
+        }}
         render={(x) => (
           <View style={{ gap: 2 }}>
             <Text style={{ fontWeight: "700", color: C.text }}>{x.name}</Text>
             <Muted>{[x.genericName, money(x.rate) + "/pc", `stock ${qty(stockOf(x.id), x.pcsPerCarton)}`].filter(Boolean).join(" · ")}</Muted>
           </View>
         )}
+      />
+      <NewItemSheet
+        visible={newItem !== null}
+        name={newItem ?? ""}
+        onClose={() => setNewItem(null)}
+        onSaved={(item) => {
+          setNewItem(null);
+          setAdded((xs) => [item, ...xs]);
+          addItem(item);
+        }}
       />
     </>
   );

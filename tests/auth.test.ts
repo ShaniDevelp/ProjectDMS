@@ -10,7 +10,7 @@ import { changePassword, consumeToken, login, loginRole, peekToken, signUp } fro
 import { createSession, destroyUserSessions, findSessionUser, setSessionRole } from "@/server/auth/session";
 import { deliveryMen } from "@/server/delivery";
 import { formOptions } from "@/server/queries";
-import { inviteUser, listTeam, newLink, revokeInvite, setActive, updateUser } from "@/server/auth/team";
+import { inviteUser, listPeople, listTeam, newLink, revokeInvite, savePerson, setActive, updateUser } from "@/server/auth/team";
 import { saveItem, saveSalesperson } from "@/server/masters";
 import { normalizePhone } from "@/lib/phone";
 import { normRoles } from "@/lib/roles";
@@ -362,6 +362,68 @@ describe("phone logins", () => {
     await expect(login({ email: "x@example.com", password: "x's own secret" }, ctx)).rejects.toThrow();
     expect((await login({ email: "03022222222", password: "x's own secret" }, ctx)).id).toBe(inv.user.id);
     await expect(updateUser(adminA, inv.user.id, { role: "delivery", salespersonId: x.id, email: "", phone: "" })).rejects.toThrow(/email or a phone/);
+  });
+});
+
+describe("Team page: a person and their login together", () => {
+  it("adds a rider who signs in with their phone, and lists people with and without logins", async () => {
+    const d = await newTenant("D");
+    const admin = await asSession((await makeUser(d.id, { name: "Owner" })).id);
+    const r = await savePerson(admin, { name: "Bilal", phone: "0300-1234567", roles: ["delivery"], canSignIn: true, email: "" });
+    expect(r.link?.token).toBeTruthy();
+    expect(r.link?.phone).toBe("+923001234567");
+    await savePerson(admin, { name: "Kamran", phone: "", roles: ["salesperson"], canSignIn: false });
+
+    await consumeToken(r.link!.token, "bilal rides fast");
+    expect((await login({ email: "03001234567", password: "bilal rides fast" }, ctx)).id).toBe(r.userId);
+
+    const people = await listPeople(admin);
+    expect(people.map((p) => p.name)).toEqual(["Bilal", "Kamran", "Owner"]);
+    expect(people.find((p) => p.name === "Bilal")).toMatchObject({ roles: ["delivery"], login: { status: "active", phone: "+923001234567" } });
+    expect(people.find((p) => p.name === "Kamran")).toMatchObject({ login: null, userId: null });
+    // The first admin has a login but no employee row yet.
+    expect(people.find((p) => p.name === "Owner")).toMatchObject({ employeeId: null, roles: ["admin"], login: { status: "active" } });
+  });
+
+  it("editing gives a login, changes roles and areas, turns sign-in off and on", async () => {
+    const d = await newTenant("D");
+    const admin = await asSession((await makeUser(d.id)).id);
+    const [city] = await runAsTenant(d.id, () => db.execute<{ id: number }>(sql`INSERT INTO territories (name) VALUES ('Rawalpindi') RETURNING id`)).then((x) => x.rows);
+    const add = await savePerson(admin, { name: "Kamran", phone: "", roles: ["salesperson"], territoryIds: [city.id], canSignIn: false });
+    await expect(savePerson(admin, { employeeId: add.employeeId, name: "Kamran", phone: "", roles: ["salesperson"], canSignIn: true, email: "" })).rejects.toThrow(/email or a phone/);
+
+    const give = await savePerson(admin, { employeeId: add.employeeId, name: "Kamran", phone: "0301 2222222", roles: ["salesperson", "delivery"], territoryIds: [city.id], canSignIn: true, email: "k@example.com" });
+    expect(give.link).toBeTruthy();
+    let [k] = (await listPeople(admin)).filter((p) => p.name === "Kamran");
+    expect(k).toMatchObject({ roles: ["salesperson", "delivery"], territoryIds: [city.id], login: { status: "invited", email: "k@example.com", phone: "+923012222222" } });
+
+    // Off before they joined: the invite is removed; after joining: disabled and signed out.
+    await savePerson(admin, { employeeId: add.employeeId, userId: give.userId, name: "Kamran", phone: "0301 2222222", roles: ["salesperson"], canSignIn: false });
+    [k] = (await listPeople(admin)).filter((p) => p.name === "Kamran");
+    expect(k.login).toBeNull();
+    const again = await savePerson(admin, { employeeId: add.employeeId, name: "Kamran", phone: "0301 2222222", roles: ["salesperson"], canSignIn: true });
+    await consumeToken(again.link!.token, "kamran's secret");
+    const sess = (await createSession(again.userId!)).token;
+    await savePerson(admin, { employeeId: add.employeeId, userId: again.userId, name: "Kamran", phone: "0301 2222222", roles: ["salesperson"], canSignIn: false });
+    expect(await findSessionUser(sess)).toBeNull();
+    [k] = (await listPeople(admin)).filter((p) => p.name === "Kamran");
+    expect(k.login?.status).toBe("disabled");
+    await savePerson(admin, { employeeId: add.employeeId, userId: again.userId, name: "Kamran", phone: "0301 2222222", roles: ["salesperson"], canSignIn: true });
+    expect((await login({ email: "03012222222", password: "kamran's secret" }, ctx)).id).toBe(again.userId);
+  });
+
+  it("keeps the admin rules and refuses a phone that is taken", async () => {
+    const d = await newTenant("D");
+    const admin = await asSession((await makeUser(d.id, { name: "Owner" })).id);
+    await expect(savePerson(admin, { userId: admin.id, name: "Owner", roles: ["salesperson"], canSignIn: true, email: admin.email })).rejects.toThrow(/own admin role/);
+    await expect(savePerson(admin, { userId: admin.id, name: "Owner", roles: ["admin"], canSignIn: false })).rejects.toThrow(/own login/);
+    // Editing the owner's row creates their employee and keeps the login.
+    const own = await savePerson(admin, { userId: admin.id, name: "Owner", phone: "0333 5555555", roles: ["admin"], canSignIn: true, email: admin.email });
+    expect(own.employeeId).toBeTruthy();
+    expect((await listPeople(admin)).filter((p) => p.name === "Owner")).toHaveLength(1);
+
+    await expect(savePerson(admin, { name: "Copy", phone: "+92 333 5555555", roles: ["delivery"], canSignIn: true })).rejects.toThrow(/phone number already exists/);
+    expect((await listPeople(admin)).some((p) => p.name === "Copy")).toBe(false);
   });
 });
 

@@ -70,7 +70,7 @@ async function checkEmployee(actor: SessionUser, id: number | null | undefined, 
   );
   if (!emp) throw new DomainError("Unknown employee");
   const has = normRoles(emp.roles?.length ? emp.roles : [emp.role]);
-  if (!has.includes(role) && !opts.syncRole) throw new DomainError(`${emp.name} is not ${ROLE_WORD[role]}. Pick an employee with that role, or change their role in Setup → Employees.`);
+  if (!has.includes(role) && !opts.syncRole) throw new DomainError(`${emp.name} is not ${ROLE_WORD[role]}. Pick an employee with that role, or change their role on the Team page.`);
   const [taken] = await authDb
     .select({ id: users.id, login: sql<string>`coalesce(${users.email}, ${users.phone})` })
     .from(users)
@@ -215,4 +215,186 @@ export async function revokeInvite(actor: SessionUser, userId: number) {
   if (u.status !== "invited" || u.passwordHash) throw new DomainError("Only pending invites can be removed. Disable the login instead.");
   await authDb.delete(userTokens).where(eq(userTokens.userId, u.id));
   await authDb.delete(users).where(eq(users.id, u.id));
+}
+
+// ───────────────────────── one Team page: a person and their login together ─────────────────────────
+
+/** A person on the Team page: an employee, their login (if any), or both. */
+export type TeamPerson = {
+  /** Stable key: "e<employeeId>" or "u<userId>" for a login that has no employee yet. */
+  key: string;
+  employeeId: number | null;
+  userId: number | null;
+  name: string;
+  phone: string | null;
+  roles: UserRole[];
+  territoryIds: number[];
+  areas: string | null;
+  active: boolean;
+  customerCount: number;
+  salesMonth: number;
+  owed: number;
+  login: {
+    status: "invited" | "active" | "disabled";
+    email: string | null;
+    phone: string | null;
+    lastLoginAt: Date | null;
+    linkExpiresAt: Date | null;
+  } | null;
+};
+
+/** Everyone on the team: employees joined with their logins, plus logins that have no employee (e.g. the first admin). */
+export async function listPeople(actor: SessionUser): Promise<TeamPerson[]> {
+  const [logins, emps] = await Promise.all([
+    listTeam(actor),
+    runAsTenant(actor.distributorId, async () => {
+      const { mastersList } = await import("../queries");
+      return (await mastersList("salespersons")) as Record<string, unknown>[];
+    }),
+  ]);
+  const byEmp = new Map(logins.filter((l) => l.salespersonId).map((l) => [l.salespersonId!, l]));
+  const loginOf = (l: TeamMember | undefined) =>
+    l ? { status: l.status, email: l.email, phone: l.phone, lastLoginAt: l.lastLoginAt, linkExpiresAt: l.linkExpiresAt } : null;
+  const people: TeamPerson[] = emps.map((e) => {
+    const id = Number(e.id);
+    const l = byEmp.get(id);
+    const roles = normRoles(Array.isArray(e.roles) && e.roles.length ? (e.roles as string[]) : [String(e.role)]);
+    return {
+      key: `e${id}`,
+      employeeId: id,
+      userId: l?.id ?? null,
+      name: String(e.name),
+      phone: (e.phone as string | null) ?? null,
+      roles,
+      territoryIds: Array.isArray(e.territory_ids) ? (e.territory_ids as number[]).map(Number) : [],
+      areas: (e.areas as string | null) ?? null,
+      active: Boolean(e.active),
+      customerCount: Number(e.customer_count ?? 0),
+      salesMonth: Number(e.sales_month ?? 0),
+      owed: Number(e.owed ?? 0),
+      login: loginOf(l),
+    };
+  });
+  const empIds = new Set(people.map((p) => p.employeeId));
+  for (const l of logins) {
+    if (l.salespersonId && empIds.has(l.salespersonId)) continue;
+    people.push({
+      key: `u${l.id}`,
+      employeeId: null,
+      userId: l.id,
+      name: l.name,
+      phone: l.phone,
+      roles: l.roles,
+      territoryIds: [],
+      areas: null,
+      active: l.status !== "disabled",
+      customerCount: 0,
+      salesMonth: 0,
+      owed: 0,
+      login: loginOf(l),
+    });
+  }
+  return people.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export const personInput = z.object({
+  employeeId: z.coerce.number().int().positive().optional().nullable(),
+  userId: z.coerce.number().int().positive().optional().nullable(),
+  name: z.string().trim().min(1, "Name is required").max(120),
+  phone: z.string().trim().max(40).optional().nullable(),
+  roles: z.array(z.enum(USER_ROLES, { error: "Unknown role" })).min(1, "Pick a role"),
+  territoryIds: z.array(z.coerce.number().int().positive()).default([]),
+  active: z.boolean().default(true),
+  /** Can sign in to the website / app, with `email` and/or the phone above. */
+  canSignIn: z.boolean().default(false),
+  email: loginIds.email,
+});
+
+/**
+ * Add or edit a person and their login in one go: the employee row (name, phone, roles, areas, active) and the
+ * login (email/phone, on or off). A new login comes back with its one-time invite link.
+ */
+export async function savePerson(actor: SessionUser, input: unknown) {
+  const v = personInput.parse(input);
+  const roles = normRoles(v.roles);
+  if (!roles.length) throw new DomainError("Pick a role");
+  const byEmployee = async (empId: number) =>
+    (await authDb.select().from(users).where(and(eq(users.distributorId, actor.distributorId), eq(users.salespersonId, empId))).limit(1))[0] ?? null;
+  const existing = v.userId ? await targetOf(actor, v.userId) : v.employeeId ? await byEmployee(v.employeeId) : null;
+  if (existing && v.employeeId && existing.salespersonId && existing.salespersonId !== v.employeeId) throw new DomainError("User not found");
+  const signIn = v.canSignIn && v.active;
+
+  // Administrator rules, checked before anything is saved.
+  if (existing?.id === actor.id) {
+    if (!roles.includes("admin")) throw new DomainError("You can't remove your own admin role");
+    if (!signIn) throw new DomainError("You can't turn off your own login");
+  }
+  if (existing?.role === "admin" && existing.status === "active" && (!roles.includes("admin") || !signIn) && (await otherActiveAdmins(actor, existing.id)) === 0) {
+    throw new DomainError("Keep at least one active admin");
+  }
+
+  // Login ids: the email and/or the person's phone. When signing in, at least one; checked for duplicates first.
+  const ids = { email: v.email ?? null, phone: normalizePhone(v.phone) };
+  if (signIn && v.phone?.trim() && !ids.phone && !ids.email) throw new DomainError("Enter a valid phone number, e.g. 0300 1234567, or an email");
+  if (signIn) {
+    if (!ids.email && !ids.phone) throw new DomainError(NEED_ONE_MSG);
+    const clash = await authDb
+      .select({ email: users.email, phone: users.phone })
+      .from(users)
+      .where(
+        and(
+          sql`(${ids.email ? sql`${users.email} = ${ids.email}` : sql`false`} OR ${ids.phone ? sql`${users.phone} = ${ids.phone}` : sql`false`})`,
+          existing ? ne(users.id, existing.id) : undefined,
+        ),
+      )
+      .limit(1);
+    if (clash.length) {
+      throw new DomainError(ids.email && clash[0].email === ids.email ? "A login with this email already exists" : "A login with this phone number already exists");
+    }
+  }
+
+  // 1. The employee (a login without one gets an employee now).
+  const empId = v.employeeId ?? existing?.salespersonId ?? undefined;
+  const emp = await runAsTenant(actor.distributorId, async () => {
+    const { saveSalesperson } = await import("../masters");
+    return saveSalesperson({ name: v.name, phone: v.phone ?? "", roles, territoryIds: v.territoryIds, active: v.active }, empId, { team: true });
+  });
+
+  // 2. The login.
+  const login = existing ?? (await byEmployee(emp.id));
+  if (!login) {
+    if (!signIn) return { employeeId: emp.id, userId: null, link: null };
+    let user;
+    try {
+      [user] = await authDb
+        .insert(users)
+        .values({ distributorId: actor.distributorId, name: emp.name, ...ids, role: roles[0], roles, status: "invited", salespersonId: emp.id })
+        .returning();
+    } catch (e) {
+      takenError(e);
+    }
+    const link = await issueToken(user.id, "invite", actor.id);
+    return { employeeId: emp.id, userId: user.id, link: { ...link, kind: "invite" as const, name: user.name, phone: user.phone } };
+  }
+
+  const before = normRoles(login.roles?.length ? login.roles : [login.role]);
+  const main = roles.includes(login.role) ? login.role : roles[0];
+  if (!signIn) {
+    if (login.status === "invited" && !login.passwordHash) {
+      await authDb.delete(userTokens).where(eq(userTokens.userId, login.id));
+      await authDb.delete(users).where(eq(users.id, login.id));
+      return { employeeId: emp.id, userId: null, link: null };
+    }
+    await authDb.update(users).set({ name: emp.name, role: main, roles, salespersonId: emp.id, status: "disabled" }).where(eq(users.id, login.id));
+    await destroyUserSessions(login.id);
+    return { employeeId: emp.id, userId: login.id, link: null };
+  }
+  const status = login.status === "disabled" ? (login.passwordHash ? "active" : "invited") : login.status;
+  await authDb
+    .update(users)
+    .set({ name: emp.name, role: main, roles, salespersonId: emp.id, status, ...ids, ...(login.status === "disabled" ? { failedLogins: 0, lockedUntil: null } : {}) })
+    .where(eq(users.id, login.id))
+    .catch(takenError);
+  if (before.join() !== roles.join() || main !== login.role) await destroyUserSessions(login.id, login.id === actor.id ? actor.sessionId : undefined);
+  return { employeeId: emp.id, userId: login.id, link: null };
 }

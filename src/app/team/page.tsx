@@ -2,37 +2,31 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { asc } from "drizzle-orm";
 import { db } from "@/db";
-import { salespersons } from "@/db/schema";
-import { TeamManager } from "@/components/TeamManager";
-import { PageHeader } from "@/components/ui";
+import { territories } from "@/db/schema";
+import { TeamHub } from "@/components/TeamHub";
 import { requireUser } from "@/server/auth/dal";
-import { listTeam } from "@/server/auth/team";
+import { listPeople } from "@/server/auth/team";
 
 export const metadata: Metadata = { title: "Team · Bayyan" };
 
+/** Everyone who works for the business and their logins, on one page. */
 export default async function TeamPage() {
   const me = await requireUser();
   if (me.role !== "admin") notFound();
-  const [team, sp] = await Promise.all([
-    listTeam(me),
-    db
-      .select({ id: salespersons.id, name: salespersons.name, phone: salespersons.phone, role: salespersons.role, roles: salespersons.roles, active: salespersons.active })
-      .from(salespersons)
-      .orderBy(asc(salespersons.name)),
+  const [people, areas] = await Promise.all([
+    listPeople(me),
+    db.select({ id: territories.id, name: territories.name, parent_id: territories.parentId }).from(territories).orderBy(asc(territories.name)),
   ]);
   return (
-    <div>
-      <PageHeader title="Team & logins" />
-      <TeamManager
-        meId={me.id}
-        members={team.map((t) => ({
-          ...t,
-          lastLoginAt: t.lastLoginAt?.toISOString() ?? null,
-          linkExpiresAt: t.linkExpiresAt?.toISOString() ?? null,
-          createdAt: t.createdAt.toISOString(),
-        }))}
-        salespeople={sp.map((p) => ({ ...p, roles: p.roles.length ? p.roles : [p.role], userId: team.find((t) => t.salespersonId === p.id)?.id ?? null }))}
-      />
-    </div>
+    <TeamHub
+      meId={me.id}
+      areas={areas}
+      people={people.map((p) => ({
+        ...p,
+        login: p.login
+          ? { ...p.login, lastLoginAt: p.login.lastLoginAt?.toISOString() ?? null, linkExpiresAt: p.login.linkExpiresAt?.toISOString() ?? null }
+          : null,
+      }))}
+    />
   );
 }

@@ -7,7 +7,7 @@ export const ROLE_LABEL: Record<Role, string> = {
 };
 
 /** Pages reachable without signing in. Everything else needs a session. */
-export const PUBLIC_PATHS = ["/login", "/signup", "/accept", "/download"] as const;
+export const PUBLIC_PATHS = ["/login", "/signup", "/accept", "/download", "/welcome"] as const;
 
 export const isPublicPath = (path: string) => PUBLIC_PATHS.some((p) => path === p || path.startsWith(`${p}/`));
 

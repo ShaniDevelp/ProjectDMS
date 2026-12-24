@@ -144,7 +144,8 @@ export const salespersonInput = z.object({
   active: z.coerce.boolean().default(true),
 });
 
-export async function saveSalesperson(input: unknown, id?: number) {
+/** `team`: called from the Team page, which checks the administrator rules itself. */
+export async function saveSalesperson(input: unknown, id?: number, opts: { team?: boolean } = {}) {
   const v = salespersonInput.parse(input);
   const roles = normRoles(v.roles.length ? v.roles : [v.role]);
   if (!roles.length) throw new DomainError("Pick a role");
@@ -154,7 +155,7 @@ export async function saveSalesperson(input: unknown, id?: number) {
       // The login follows its employee's roles. Making someone an administrator (or not) is done on the Team page.
       const [login] = await tx.select({ id: users.id, role: users.role }).from(users).where(eq(users.salespersonId, id)).limit(1);
       if (login) {
-        if ((login.role === "admin") !== roles.includes("admin")) throw new DomainError("This employee has a login, so the administrator role is changed on the Team page.");
+        if (!opts.team && (login.role === "admin") !== roles.includes("admin")) throw new DomainError("This person has a login, so the administrator role is changed on the Team page.");
         const main = roles.includes(login.role) ? login.role : roles[0];
         await tx.update(users).set({ role: main, roles }).where(eq(users.id, login.id));
       }

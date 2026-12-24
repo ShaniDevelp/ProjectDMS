@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
 export type MultiOption = { value: string; label: string };
 
 /**
- * Pick several values from a list. Nothing picked = all. The value goes out as one comma-separated hidden field
+ * Pick several values from a list. Nothing picked = all (filters), unless `emptyMeansNone`. The value goes out as one comma-separated hidden field
  * (`name=1,4,7`), and a bubbling "change" is fired on it so an auto-applying filter form notices.
  */
 export function MultiSelect({
@@ -17,6 +17,7 @@ export function MultiSelect({
   allLabel,
   className,
   onChange,
+  emptyMeansNone = false,
 }: {
   name: string;
   options: MultiOption[];
@@ -25,6 +26,8 @@ export function MultiSelect({
   className?: string;
   /** Also told about every change (for forms that keep the value in state). */
   onChange?: (picked: string[]) => void;
+  /** Nothing picked means none (e.g. areas a person covers): "Select all" then really picks every option. */
+  emptyMeansNone?: boolean;
 }) {
   const [picked, setPicked] = useState<string[]>(defaultValue);
   const [open, setOpen] = useState(false);
@@ -71,11 +74,23 @@ export function MultiSelect({
         <div className="absolute top-full left-0 z-30 mt-1 w-64 max-w-[85vw] rounded-lg border bg-popover p-1.5 text-popover-foreground shadow-lg duration-150 animate-in fade-in-0 zoom-in-95 slide-in-from-top-1">
           {options.length > 8 && <input type="text" className="input mb-1.5 h-8" placeholder="Search…" value={needle} onChange={(e) => setNeedle(e.target.value)} autoFocus />}
           <div className="mb-1 flex items-center justify-between px-1.5 text-xs">
-            <span className="text-muted-foreground">{picked.length ? `${picked.length} selected` : "All selected"}</span>
-            {picked.length > 0 && (
-              <button type="button" className="font-medium text-sky-700 hover:underline" onClick={() => commit([])}>
-                Select all
-              </button>
+            <span className="text-muted-foreground">{picked.length || emptyMeansNone ? `${picked.length} selected` : "All selected"}</span>
+            {emptyMeansNone ? (
+              options.length > 0 && (
+                <button
+                  type="button"
+                  className="font-medium text-sky-700 hover:underline"
+                  onClick={() => commit(picked.length === options.length ? [] : options.map((o) => o.value))}
+                >
+                  {picked.length === options.length ? "Clear" : "Select all"}
+                </button>
+              )
+            ) : (
+              picked.length > 0 && (
+                <button type="button" className="font-medium text-sky-700 hover:underline" onClick={() => commit([])}>
+                  Select all
+                </button>
+              )
             )}
           </div>
           <ul role="listbox" aria-multiselectable className="max-h-64 overflow-y-auto">

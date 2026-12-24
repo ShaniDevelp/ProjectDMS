@@ -45,6 +45,12 @@ export const distributors = pgTable("distributors", {
   /** Free text printed under the items: warranty (Form 2A), notes, terms. */
   invoiceFooter: text("invoice_footer"),
   active: boolean("active").notNull().default(true),
+  /** Last day of the free trial: 30 days after sign-up (the column default), or after billing was introduced for older businesses. */
+  trialEndsAt: timestamp("trial_ends_at", { withTimezone: true }).notNull().default(sql`now() + interval '30 days'`),
+  /** Subscription paid up to and including this day. null = never paid. */
+  paidUntil: date("paid_until", { mode: "string" }),
+  /** What the business is on: the free trial until a payment is recorded, then the plan it pays for. */
+  plan: text("plan", { enum: ["trial", "starter", "growth", "scale"] }).notNull().default("trial"),
   createdAt: createdAt(),
 });
 

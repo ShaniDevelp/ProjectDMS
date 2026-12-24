@@ -18,6 +18,10 @@ export type SessionUser = {
   roles: UserRole[];
   distributorId: number;
   distributorName: string;
+  /** When its free trial ends and until when it has paid: together they decide the subscription (src/lib/billing.ts). */
+  trialEndsAt: Date;
+  paidUntil: string | null;
+  plan: "trial" | "starter" | "growth" | "scale";
   /** Row of the salespersons master this login is tied to (salesperson role). */
   salespersonId: number | null;
   sessionId: number;
@@ -46,6 +50,9 @@ export async function findSessionUser(token: string): Promise<SessionUser | null
       sessionRole: sessions.role,
       distributorId: users.distributorId,
       distributorName: distributors.name,
+      trialEndsAt: distributors.trialEndsAt,
+      paidUntil: distributors.paidUntil,
+      plan: distributors.plan,
       salespersonId: users.salespersonId,
       sessionId: sessions.id,
     })

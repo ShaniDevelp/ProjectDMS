@@ -169,6 +169,34 @@
       "when": 1798111380398,
       "tag": "0023_user_phone_login",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1798119538743,
+      "tag": "0024_subscription",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1798121481538,
+      "tag": "0025_plan",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1798121787542,
+      "tag": "0026_trial_clock",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1798122378484,
+      "tag": "0027_trial_grace",
+      "breakpoints": true
     }
   ]
 }

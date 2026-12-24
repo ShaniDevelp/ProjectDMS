@@ -14,6 +14,12 @@ export function proxy(req: NextRequest) {
   // The root layout reads this to decide between the app shell and the bare public pages.
   headers.set("x-pathname", pathname + search);
 
+  // Visitors without a session see the landing page at the root; signed-in users keep their dashboard.
+  if (pathname === "/" && !req.cookies.has(SESSION_COOKIE)) {
+    headers.set("x-pathname", "/welcome");
+    return NextResponse.rewrite(new URL("/welcome", req.url), { request: { headers } });
+  }
+
   // Mobile app API: bearer token, checked by each route handler.
   const mobileApi = pathname === "/api/m" || pathname.startsWith("/api/m/");
   if (!mobileApi && !isPublicPath(pathname) && !req.cookies.has(SESSION_COOKIE)) {

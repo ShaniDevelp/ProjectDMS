@@ -600,7 +600,7 @@ const territories = (all: Opt[], cities: Opt[]): SetupConfig => ({
   kind: "territories",
   title: "Areas",
   subtitle:
-    "Main areas and their sub-areas. Add a main area first, then its sub-areas. Salespeople are assigned areas in Employees.",
+    "Main areas and their sub-areas. Add a main area first, then its sub-areas. Salespeople are assigned areas on the Team page.",
   singular: "area",
   searchPlaceholder: "Main area or sub-area…",
   search: (r) => [r.name, r.parent, r.sub_names],

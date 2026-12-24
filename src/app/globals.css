@@ -1,4 +1,4 @@
-@import "tailwindcss";
+@import "tailwindcss" source("../");
 @import "tw-animate-css";
 
 @custom-variant dark (&:is(.dark *));
@@ -298,3 +298,31 @@
   --color-sky-900: var(--color-violet-900);
   --color-sky-950: var(--color-violet-950);
 }
+
+/* Landing page (/welcome) */
+@theme {
+  --color-ink: #1b1f23;
+  --color-ink-2: #262b31;
+  --color-paper: #f7f6f2;
+  --color-rule: #e4e2da;
+  --color-dim: #5d6168;
+  --color-iris: #6c47f5;
+  --color-iris-soft: #eeeaff;
+  --color-sun: #ffcf5c;
+}
+html:has(.lp) { scroll-behavior: smooth; }
+.lp { font-family: var(--font-body), system-ui, sans-serif; }
+.lp .display { font-family: var(--font-display), system-ui, sans-serif; font-weight: 800; letter-spacing: -0.035em; }
+@media (prefers-reduced-motion: no-preference) {
+  .motion-ready .lp [data-reveal] { opacity: 0; transform: translateY(32px); }
+  .motion-ready .lp [data-split] { opacity: 0; }
+  .motion-ready .lp [data-hero-in],
+  .motion-ready .lp [data-header-row] { opacity: 0; }
+  .motion-ready .lp [data-ledger] { opacity: 0; }
+  .motion-ready .lp [data-squiggle] { opacity: 0; }
+}
+.lp [data-story].is-pinned { min-height: 100vh; display: flex; align-items: center; padding-top: 7.5rem; padding-bottom: 2rem; }
+.lp [data-story].is-pinned > div { width: 100%; }
+.lp [data-story].is-pinned .story-stage { gap: 0; }
+.lp [data-story].is-pinned [data-story-panel] { grid-area: 1 / 1; }
+/* */

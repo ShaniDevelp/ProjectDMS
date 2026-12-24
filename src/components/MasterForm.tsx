@@ -488,6 +488,7 @@ export function MasterForm({
                     defaultValue={(v[f.k] as string[]) ?? []}
                     allLabel={territories.length ? "No areas yet — pick some" : "Add areas in Setup → Areas first"}
                     onChange={(x) => update(f.k, x)}
+                    emptyMeansNone
                   />
                 ) : f.type === "suggest" ? (
                   <>
@@ -687,7 +688,7 @@ function MarginBox({
 }
 
 /** Areas for a multi-select: each city, then its sub-areas as "City › Sub-area". */
-function areaOptions(territories: AreaOpt[]) {
+export function areaOptions(territories: AreaOpt[]) {
   const cities = territories.filter((t) => !t.parent_id).sort((a, b) => a.name.localeCompare(b.name));
   return cities.flatMap((c) => [
     { value: String(c.id), label: `${c.name} (whole main area)` },

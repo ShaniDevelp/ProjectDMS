@@ -1,18 +1,22 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import { headers } from "next/headers";
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Suspense, type ReactNode } from "react";
 import { Flash } from "@/components/Flash";
 import { NoAccess } from "@/components/NoAccess";
+import { SubscriptionLock } from "@/components/SubscriptionLock";
 import { NotificationBell } from "@/components/NotificationBell";
 import { Sidebar } from "@/components/Sidebar";
 import { UserMenu } from "@/components/UserMenu";
 import { RoleShell } from "@/components/RoleShell";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { mayUseApp, subscriptionOf } from "@/lib/billing";
 import { DELIVERY_HOME, deliveryMayVisit, isPublicPath, REP_HOME, repMayVisit } from "@/lib/roles";
 import { canUseApp, getCurrentUser, isDriver, isRep } from "@/server/auth/dal";
+import { isSuperAdmin } from "@/server/auth/super";
 import "./globals.css";
 
 const geistSans = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
@@ -49,6 +53,22 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
 
   // Cookie present but not valid (expired, signed out elsewhere, disabled): back to sign-in.
   if (!user) redirect(`/login${target === "/" ? "" : `?next=${encodeURIComponent(target)}`}`);
+
+  // Trial over and nothing paid: nobody gets past the "please subscribe" alert, except the admin on the billing page.
+  const sub = subscriptionOf({ trialEndsAt: user.trialEndsAt, paidUntil: user.paidUntil });
+  const owner = isSuperAdmin(user);
+  if (!mayUseApp(sub)) {
+    // Only billing (admin) and the owner's /super page stay open; the owner can extend the trial from there.
+    const path = target.split("?")[0];
+    const onBilling = (user.role === "admin" && path === "/billing") || (owner && (path === "/super" || path.startsWith("/super/")));
+    return (
+      <Html>
+        <main className="min-w-0 flex-1">
+          {onBilling ? <div className="mx-auto max-w-5xl px-4 py-6">{children}</div> : <SubscriptionLock business={user.distributorName} isAdmin={user.role === "admin"} />}
+        </main>
+      </Html>
+    );
+  }
 
   // Salespeople get their own small app. Anything else sends them back home (pages also check for themselves).
   if (isRep(user.role)) {
@@ -118,6 +138,16 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
             <span className="size-2 shrink-0 rounded-full bg-emerald-500 shadow-[0_0_0_3px] shadow-emerald-500/15" aria-hidden />
             <span className="truncate text-foreground">{user.distributorName}</span>
           </span>
+          {owner && (
+            <Link href="/super" className="rounded-full bg-slate-900 px-3 py-1 text-xs font-medium text-white hover:bg-slate-700">
+              All businesses
+            </Link>
+          )}
+          {(sub.status === "trial" || sub.daysLeft <= 7) && (
+            <Link href="/billing" className="rounded-full bg-amber-50 px-3 py-1 text-xs font-medium text-amber-800 ring-1 ring-amber-600/25 ring-inset hover:bg-amber-100">
+              {sub.status === "trial" ? `Free trial · ${sub.daysLeft} days left` : `Subscription ends in ${sub.daysLeft} days`}
+            </Link>
+          )}
           <Suspense fallback={<span className="size-9" />}>
             <NotificationBell />
           </Suspense>

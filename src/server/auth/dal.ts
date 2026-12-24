@@ -3,6 +3,7 @@ import { cache } from "react";
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import type { UserRole } from "@/db/schema";
+import { mayUseApp, subscriptionOf } from "@/lib/billing";
 import { findSessionUser, SESSION_COOKIE, type SessionUser } from "./session";
 
 /** Thrown by `authorize`. Actions turn it into an error message, route handlers into 401/403. */
@@ -82,6 +83,7 @@ export async function authorize(...roles: UserRole[]): Promise<SessionUser> {
   const user = await getCurrentUser();
   if (!user) throw new AuthError(401);
   if (!roles.includes(user.role)) throw new AuthError(403);
+  if (!mayUseApp(subscriptionOf({ trialEndsAt: user.trialEndsAt, paidUntil: user.paidUntil }))) throw new AuthError(403, "Your subscription has ended. Please subscribe to continue.");
   return user;
 }
 

@@ -2,7 +2,8 @@
 
 import { ZodError } from "zod";
 import { authorize, AuthError } from "@/server/auth/dal";
-import { inviteUser, newLink, revokeInvite, setActive, updateUser } from "@/server/auth/team";
+import { logActivity } from "@/server/activity";
+import { inviteUser, newLink, revokeInvite, savePerson, setActive, updateUser } from "@/server/auth/team";
 import { DomainError } from "@/server/util";
 
 export type TeamResult =
@@ -59,6 +60,21 @@ export async function revokeInviteAction(userId: number): Promise<TeamResult> {
   try {
     await revokeInvite(await authorize("admin"), Number(userId));
     return { ok: true };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+/** Add or edit a person and their login together (Team page). A new login returns its invite link. */
+export async function savePersonAction(input: unknown): Promise<TeamResult> {
+  try {
+    const me = await authorize("admin");
+    const isNew = !(input as { employeeId?: unknown; userId?: unknown } | null)?.employeeId && !(input as { userId?: unknown } | null)?.userId;
+    const r = await savePerson(me, input);
+    await logActivity({ action: isNew ? "added" : "updated", entityKind: "salespersons", entityId: r.employeeId, ref: String((input as { name?: unknown }).name ?? "") });
+    return r.link
+      ? { ok: true, path: `/accept/${r.link.token}`, kind: "invite", name: r.link.name, expiresAt: r.link.expiresAt.toISOString(), phone: r.link.phone }
+      : { ok: true };
   } catch (e) {
     return fail(e);
   }

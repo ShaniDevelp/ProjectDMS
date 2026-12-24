@@ -14,7 +14,8 @@
     "db:migrate:test": "tsx scripts/migrate.mts --test",
     "db:seed": "tsx --conditions=react-server scripts/seed.mts",
     "db:create-admin": "tsx --conditions=react-server scripts/create-admin.mts",
-    "db:up": "docker compose up -d"
+    "db:up": "docker compose up -d",
+    "app:announce": "tsx --conditions=react-server scripts/announce-app.mts"
   },
   "dependencies": {
     "class-variance-authority": "^0.7.1",

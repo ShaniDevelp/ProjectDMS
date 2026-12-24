@@ -1,0 +1,12 @@
+# EAS Build uploads only the mobile app (this file replaces .gitignore for EAS).
+/*
+!/mobile
+/mobile/node_modules
+/mobile/android
+/mobile/ios
+/mobile/.expo
+/mobile/dist
+/mobile/.env*
+!/mobile/.env.example
+*.jks
+*.pem

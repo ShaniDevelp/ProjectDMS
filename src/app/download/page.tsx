@@ -2,20 +2,17 @@ import { DownloadIcon, MapPinIcon, PackageCheckIcon, ShoppingCartIcon, TruckIcon
 import type { Metadata } from "next";
 import { connection } from "next/server";
 import { BayyanMark, BRAND } from "@/components/BayyanLogo";
-import { APP_RELEASE } from "@/lib/app-release";
+import { currentRelease } from "@/lib/app-release";
 
 export const metadata: Metadata = { title: `Android app · ${BRAND}` };
 
 /**
  * Public page to get the Android app: the APK shipped in public/downloads (src/lib/app-release.ts), or wherever
- * APK_URL points (with APK_VERSION / APK_SIZE).
+ * APK_URL points (see currentRelease).
  */
 export default async function DownloadPage() {
   await connection(); // read the env at request time, so a new APK needs no rebuild
-  const env = process.env.APK_URL?.trim();
-  const url = env || APP_RELEASE.url;
-  const version = (env ? process.env.APK_VERSION?.trim() : APP_RELEASE.version)?.replace(/^v/, "");
-  const size = env ? process.env.APK_SIZE?.trim() : APP_RELEASE.size;
+  const { url, version, size } = currentRelease();
   const meta = [version && `v${version}`, size].filter(Boolean).join(" · ");
 
   return (

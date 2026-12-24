@@ -2,6 +2,7 @@ import * as Notifications from "expo-notifications";
 import { router, SplashScreen, Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useEffect } from "react";
+import { AppUpdate } from "@/components/app-update";
 import { C } from "@/components/ui";
 import { appPathFor } from "@/lib/push";
 import { SessionProvider, useSession } from "@/lib/session";
@@ -34,17 +35,20 @@ function Root() {
 
   if (isLoading) return null;
   return (
-    <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: C.bg } }}>
-      <Stack.Protected guard={!me}>
-        <Stack.Screen name="sign-in" />
-      </Stack.Protected>
-      <Stack.Protected guard={me?.role === "salesperson"}>
-        <Stack.Screen name="rep" />
-      </Stack.Protected>
-      <Stack.Protected guard={me?.role === "delivery"}>
-        <Stack.Screen name="driver" />
-      </Stack.Protected>
-      <Stack.Screen name="index" />
-    </Stack>
+    <>
+      <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: C.bg } }}>
+        <Stack.Protected guard={!me}>
+          <Stack.Screen name="sign-in" />
+        </Stack.Protected>
+        <Stack.Protected guard={me?.role === "salesperson"}>
+          <Stack.Screen name="rep" />
+        </Stack.Protected>
+        <Stack.Protected guard={me?.role === "delivery"}>
+          <Stack.Screen name="driver" />
+        </Stack.Protected>
+        <Stack.Screen name="index" />
+      </Stack>
+      <AppUpdate />
+    </>
   );
 }

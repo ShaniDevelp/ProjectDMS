@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "76122038538",
+    "project_id": "bayyandms",
+    "storage_bucket": "bayyandms.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:76122038538:android:2dfcced994d61161ea5af3",
+        "android_client_info": {
+          "package_name": "com.bayyan.field"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDoAtlePVrT7jNyvZtaoL2gLgAbK-4yFbg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -22,7 +22,9 @@ import { GET as order } from "@/app/api/m/rep/orders/[id]/route";
 import { GET as stops } from "@/app/api/m/delivery/stops/route";
 import { POST as switchRole } from "@/app/api/m/switch-role/route";
 import { POST as newItem } from "@/app/api/m/rep/items/route";
-import { pushToUser } from "@/server/push";
+import { GET as appVersion } from "@/app/api/m/app-version/route";
+import { compareVersions } from "@/lib/app-release";
+import { pushToAllApps, pushToUser } from "@/server/push";
 
 const PASSWORD = "correct horse battery";
 const post = (data: unknown) => new Request("http://x/api", { method: "POST", body: JSON.stringify(data), headers: { "content-type": "application/json" } });
@@ -159,5 +161,35 @@ describe("mobile app API", () => {
     await logout();
     expect((await me()).status).toBe(401);
     expect(await authDb.select().from(sessions).where(eq(sessions.pushToken, "ExponentPushToken[abc123]"))).toHaveLength(0);
+  });
+
+  it("tells every signed-in phone about a new version, forgetting phones that are gone", async () => {
+    await signIn(driverEmail);
+    await pushToken(post({ token: "ExponentPushToken[one]" }));
+    await signIn(repEmail);
+    await pushToken(post({ token: "ExponentPushToken[two]" }));
+    const fetchMock = vi.fn(
+      async () => new Response(JSON.stringify({ data: [{ status: "ok" }, { status: "error", details: { error: "DeviceNotRegistered" } }] })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await pushToAllApps({ title: "Bayyan update", body: "Version 1.1.0 is ready" })).toBe(2);
+    const sent = JSON.parse(String((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body)) as { to: string }[];
+    expect(sent.map((m) => m.to).sort()).toEqual(["ExponentPushToken[one]", "ExponentPushToken[two]"]);
+    expect(await authDb.select().from(sessions).where(eq(sessions.pushToken, sent[1].to))).toHaveLength(0);
+  });
+
+  it("tells the app whether a newer APK is out, without sign-in", async () => {
+    vi.stubEnv("APK_URL", "https://example.com/bayyan-1.2.0.apk");
+    vi.stubEnv("APK_VERSION", "v1.2.0");
+    vi.stubEnv("APK_MIN_VERSION", "1.1.0");
+    const ask = async (v: string) => (await read(await appVersion(new Request(`http://x/api/m/app-version?v=${v}`)))).data;
+    expect(await ask("1.0.0")).toEqual({ latest: "1.2.0", min: "1.1.0", url: "https://example.com/bayyan-1.2.0.apk", update: true, required: true });
+    expect(await ask("1.1.0")).toMatchObject({ update: true, required: false });
+    expect(await ask("1.2.0")).toMatchObject({ update: false, required: false });
+    expect(await ask("junk")).toMatchObject({ update: false, required: false });
+    vi.unstubAllEnvs();
+    expect(await ask("1.0.0")).toMatchObject({ latest: "1.1.0", update: true, required: false, url: expect.stringMatching(/^https:\/\/github\.com\/.+\.apk$/) });
+    expect(compareVersions("1.10.0", "1.9.9")).toBeGreaterThan(0);
+    expect(compareVersions("1.0", "1.0.0")).toBe(0);
   });
 });

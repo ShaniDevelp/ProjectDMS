@@ -27,6 +27,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { formatPhone } from "@/lib/phone";
 import { ROLE_LABEL, type Role } from "@/lib/roles";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -38,7 +39,8 @@ import { Badge, Card, Empty } from "./ui";
 export type Member = {
   id: number;
   name: string;
-  email: string;
+  email: string | null;
+  phone: string | null;
   role: Role;
   roles: Role[];
   status: "invited" | "active" | "disabled";
@@ -49,8 +51,11 @@ export type Member = {
   createdAt: string;
 };
 /** An employee (Setup → Employees). `userId` = the login already made for them, if any. */
-type Person = { id: number; name: string; role: Role; roles: Role[]; active: boolean; userId: number | null };
-type Link = { url: string; kind: "invite" | "reset"; name: string; expiresAt: string };
+type Person = { id: number; name: string; phone: string | null; role: Role; roles: Role[]; active: boolean; userId: number | null };
+type Link = { url: string; kind: "invite" | "reset"; name: string; expiresAt: string; phone: string | null };
+
+/** Email and/or phone, as shown in lists. */
+const loginOf = (m: Member) => [m.email, formatPhone(m.phone)].filter(Boolean).join(" · ");
 type Ok = Extract<TeamResult, { ok: true }>;
 
 const ROLES: Role[] = ["admin", "salesperson", "delivery"];
@@ -96,7 +101,7 @@ export function TeamManager({ meId, members, salespeople }: { meId: number; memb
 
   const showLink = (res: Ok) => {
     if (!res.path) return;
-    setLink({ url: `${window.location.origin}${res.path}`, kind: res.kind ?? "invite", name: res.name ?? "", expiresAt: res.expiresAt ?? "" });
+    setLink({ url: `${window.location.origin}${res.path}`, kind: res.kind ?? "invite", name: res.name ?? "", expiresAt: res.expiresAt ?? "", phone: res.phone ?? null });
   };
 
   const run = (id: number, fn: () => Promise<TeamResult>, success: string | ((r: Ok) => string), then?: (r: Ok) => void) => {
@@ -133,7 +138,7 @@ export function TeamManager({ meId, members, salespeople }: { meId: number; memb
           {busy ? <Loader2Icon className="size-4 animate-spin" /> : <MoreHorizontalIcon className="size-4" />}
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-52">
-          <DropdownMenuLabel className="truncate text-xs font-normal text-muted-foreground">{m.email}</DropdownMenuLabel>
+          <DropdownMenuLabel className="truncate text-xs font-normal text-muted-foreground">{loginOf(m)}</DropdownMenuLabel>
           <DropdownMenuSeparator />
           <DropdownMenuItem onSelect={() => setForm({ edit: m })}>
             <PencilIcon />
@@ -182,7 +187,7 @@ export function TeamManager({ meId, members, salespeople }: { meId: number; memb
         <div className={cn("truncate font-medium", m.status === "disabled" && "text-muted-foreground")}>
           {m.name} {m.id === meId && <span className="text-xs font-normal text-muted-foreground">(you)</span>}
         </div>
-        <div className="truncate text-xs text-muted-foreground">{m.email}</div>
+        <div className="truncate text-xs text-muted-foreground">{loginOf(m)}</div>
       </div>
     </div>
   );
@@ -332,6 +337,7 @@ function UserForm({
   const [role, setRole] = useState<Role | "">(edit?.role ?? "");
   const [employeeId, setEmployeeId] = useState(edit?.salespersonId ? String(edit.salespersonId) : "");
   const [email, setEmail] = useState(edit?.email ?? "");
+  const [phone, setPhone] = useState(formatPhone(edit?.phone));
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
 
@@ -340,6 +346,12 @@ function UserForm({
     ? salespeople.filter((p) => (p.roles.includes(role) && p.userId === null) || (edit && p.id === edit.salespersonId))
     : [];
   const picked = salespeople.find((p) => String(p.id) === employeeId);
+  const pickEmployee = (id: string) => {
+    setEmployeeId(id);
+    // A new login starts with the employee's phone from Setup → Employees.
+    const p = salespeople.find((x) => String(x.id) === id)?.phone;
+    if (!edit && p && !phone.trim()) setPhone(p);
+  };
   const pickRole = (r: Role) => {
     setRole(r);
     // Keep the employee only if it still fits the new role.
@@ -351,9 +363,10 @@ function UserForm({
     setError(null);
     if (!role) return setError("Pick a role first.");
     if (!employeeId) return setError("Pick the employee this login is for.");
+    if (!email.trim() && !phone.trim()) return setError("Enter an email or a phone number.");
     start(async () => {
       const salespersonId = Number(employeeId);
-      const r = edit ? await updateUserAction(edit.id, { role, salespersonId }) : await inviteUserAction({ role, salespersonId, email });
+      const r = edit ? await updateUserAction(edit.id, { role, salespersonId, email, phone }) : await inviteUserAction({ role, salespersonId, email, phone });
       const name = picked?.name ?? "Login";
       if (r.ok) {
         if (!edit) toast.success(`${name} added`, { description: "Share the one-time link so they can set a password." });
@@ -368,7 +381,7 @@ function UserForm({
   };
 
   return (
-    <Modal open={!!state} onClose={onClose} title={edit ? `Edit ${edit.name}` : "Add login"} subtitle={edit ? edit.email : undefined}>
+    <Modal open={!!state} onClose={onClose} title={edit ? `Edit ${edit.name}` : "Add login"} subtitle={edit ? loginOf(edit) : undefined}>
       <form onSubmit={submit} className="space-y-5">
         <FormAlert>{error}</FormAlert>
 
@@ -408,7 +421,7 @@ function UserForm({
             <span className="mr-1.5 inline-flex size-5 items-center justify-center rounded-full bg-slate-900 text-[11px] font-semibold text-white">2</span>
             Employee
           </label>
-          <select id="u-emp" className="input" value={employeeId} disabled={!role} onChange={(e) => setEmployeeId(e.target.value)}>
+          <select id="u-emp" className="input" value={employeeId} disabled={!role} onChange={(e) => pickEmployee(e.target.value)}>
             <option value="">{role ? (choices.length ? `Pick ${ROLE_LABEL[role].toLowerCase()}…` : "No one available") : "Pick a role first"}</option>
             {choices.map((p) => (
               <option key={p.id} value={p.id}>
@@ -430,16 +443,22 @@ function UserForm({
           )}
         </div>
 
-        {/* 3. Email */}
-        {!edit && (
-          <div className={cn("transition-opacity duration-200", !employeeId && "opacity-50")}>
-            <label htmlFor="u-email" className="label">
+        {/* 3. Login: email and/or phone */}
+        <div className={cn("grid gap-3 transition-opacity duration-200 sm:grid-cols-2", !edit && !employeeId && "opacity-50")}>
+          <div>
+            <label htmlFor="u-phone" className="label">
               <span className="mr-1.5 inline-flex size-5 items-center justify-center rounded-full bg-slate-900 text-[11px] font-semibold text-white">3</span>
-              Email (their login)
+              Phone
             </label>
-            <input id="u-email" type="email" className="input" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@business.com" />
+            <input id="u-phone" type="tel" inputMode="tel" autoComplete="off" className="input" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="0300 1234567" />
           </div>
-        )}
+          <div>
+            <label htmlFor="u-email" className="label">
+              Email
+            </label>
+            <input id="u-email" type="email" autoComplete="off" className="input" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@business.com" />
+          </div>
+        </div>
 
         <div className="flex flex-col-reverse gap-2 pt-2 sm:flex-row sm:justify-end">
           <button type="button" className="btn" onClick={onClose}>Cancel</button>
@@ -482,7 +501,7 @@ function ShareLink({ link, onClose }: { link: Link | null; onClose: () => void }
             className="btn"
             target="_blank"
             rel="noopener noreferrer"
-            href={`https://wa.me/?text=${encodeURIComponent(text)}`}
+            href={`https://wa.me/${link.phone ? link.phone.replace(/\D/g, "") : ""}?text=${encodeURIComponent(text)}`}
             onClick={() => toast.success("Opening WhatsApp…")}
           >
             <MessageCircleIcon className="text-emerald-600" aria-hidden />

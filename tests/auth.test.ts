@@ -12,6 +12,7 @@ import { deliveryMen } from "@/server/delivery";
 import { formOptions } from "@/server/queries";
 import { inviteUser, listTeam, newLink, revokeInvite, setActive, updateUser } from "@/server/auth/team";
 import { saveItem, saveSalesperson } from "@/server/masters";
+import { normalizePhone } from "@/lib/phone";
 import { normRoles } from "@/lib/roles";
 import { closeDb, makeUser, newTenant, resetDb, tokenFor } from "./helpers";
 
@@ -70,7 +71,7 @@ describe("sign-up and login", () => {
     await signUp({ distributorName: "Alpha Co", name: "A", email: "a@example.com", password: PW }, ctx);
     const unknown = await login({ email: "nobody@example.com", password: PW }, ctx).catch((e) => e.message);
     const wrong = await login({ email: "a@example.com", password: "nope nope nope" }, ctx).catch((e) => e.message);
-    expect(unknown).toBe("Invalid email or password");
+    expect(unknown).toBe("Invalid email/phone or password");
     expect(wrong).toBe(unknown);
   });
 
@@ -142,7 +143,7 @@ describe("invite flow", () => {
     const [row] = await authDb.select().from(userTokens);
     expect(row.tokenHash).not.toBe(inv.token); // only the hash is kept
 
-    await expect(login({ email: "ali@example.com", password: "anything goes" }, ctx)).rejects.toThrow("Invalid email or password");
+    await expect(login({ email: "ali@example.com", password: "anything goes" }, ctx)).rejects.toThrow("Invalid email/phone or password");
 
     const info = await peekToken(inv.token);
     expect(info).toMatchObject({ kind: "invite", name: "Ali", role: "salesperson" });
@@ -311,6 +312,56 @@ describe("team management guards", () => {
     const adminA = await asSession((await makeUser(a.id)).id);
     const x = await emp(a.id, "X", "delivery");
     await expect(inviteUser(adminA, { email: "taken@example.com", role: "delivery", salespersonId: x.id })).rejects.toThrow(/already exists/);
+  });
+});
+
+describe("phone logins", () => {
+  it("normalizes Pakistani and international numbers", () => {
+    for (const p of ["0300-1234567", "0300 1234567", "+92 300 1234567", "923001234567", "00923001234567", "3001234567"]) {
+      expect(normalizePhone(p)).toBe("+923001234567");
+    }
+    expect(normalizePhone("+971 50 123 4567")).toBe("+971501234567");
+    for (const p of ["", "12345", "abc", "0300-12345", "ali@example.com"]) expect(normalizePhone(p)).toBeNull();
+  });
+
+  it("a rider without email is invited by phone and signs in with any way of writing it", async () => {
+    const admin = await asSession((await makeUser((await newTenant("D")).id)).id);
+    const rider = await emp(admin.distributorId, "Bilal", "delivery");
+    await expect(inviteUser(admin, { role: "delivery", salespersonId: rider.id })).rejects.toThrow(/email or a phone/);
+    await expect(inviteUser(admin, { role: "delivery", salespersonId: rider.id, email: "", phone: "12" })).rejects.toThrow(/valid phone/);
+    const inv = await inviteUser(admin, { role: "delivery", salespersonId: rider.id, email: "", phone: "0300-1234567" });
+    expect(inv.user).toMatchObject({ email: null, phone: "+923001234567" });
+    expect(await peekToken(inv.token)).toMatchObject({ email: null, phone: "+923001234567" });
+
+    await expect(consumeToken(inv.token, "03001234567")).rejects.toThrow(/must not be your email or phone/);
+    await consumeToken(inv.token, "bilal rides fast");
+    for (const id of ["03001234567", "+92 300 1234567", "923001234567"]) {
+      expect((await login({ email: id, password: "bilal rides fast" }, ctx)).id).toBe(inv.user.id);
+    }
+    await expect(login({ email: "03001234567", password: "wrong password" }, ctx)).rejects.toThrow("Invalid email/phone or password");
+    await expect(login({ email: "not a login", password: "bilal rides fast" }, ctx)).rejects.toThrow("Invalid email/phone or password");
+
+    const s = await asSession(inv.user.id);
+    expect(s.email).toBe("+923001234567");
+    expect((await listTeam(admin)).find((m) => m.id === inv.user.id)).toMatchObject({ email: null, phone: "+923001234567" });
+  });
+
+  it("a login can have both, a phone is unique, and an admin can add or change them", async () => {
+    const a = await newTenant("A");
+    const adminA = await asSession((await makeUser(a.id)).id);
+    const x = await emp(a.id, "X", "delivery");
+    const y = await emp(a.id, "Y", "delivery");
+    const inv = await inviteUser(adminA, { role: "delivery", salespersonId: x.id, email: "x@example.com", phone: "03011111111" });
+    await consumeToken(inv.token, "x's own secret");
+    expect((await login({ email: "x@example.com", password: "x's own secret" }, ctx)).id).toBe(inv.user.id);
+    expect((await login({ email: "0301 1111111", password: "x's own secret" }, ctx)).id).toBe(inv.user.id);
+
+    await expect(inviteUser(adminA, { role: "delivery", salespersonId: y.id, phone: "+923011111111" })).rejects.toThrow(/phone number already exists/);
+
+    await updateUser(adminA, inv.user.id, { role: "delivery", salespersonId: x.id, email: "", phone: "03022222222" });
+    await expect(login({ email: "x@example.com", password: "x's own secret" }, ctx)).rejects.toThrow();
+    expect((await login({ email: "03022222222", password: "x's own secret" }, ctx)).id).toBe(inv.user.id);
+    await expect(updateUser(adminA, inv.user.id, { role: "delivery", salespersonId: x.id, email: "", phone: "" })).rejects.toThrow(/email or a phone/);
   });
 });
 

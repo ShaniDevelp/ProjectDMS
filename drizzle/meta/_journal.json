@@ -162,6 +162,13 @@
       "when": 1797851447314,
       "tag": "0022_session_push_token",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1798111380398,
+      "tag": "0023_user_phone_login",
+      "breakpoints": true
     }
   ]
 }

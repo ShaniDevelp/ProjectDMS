@@ -3,6 +3,7 @@ import { and, asc, eq, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import { authDb, db, runAsTenant } from "@/db";
 import { salespersons, USER_ROLES, userTokens, users, type UserRole } from "@/db/schema";
+import { normalizePhone } from "@/lib/phone";
 import { normRoles } from "@/lib/roles";
 import { DomainError } from "../util";
 import { emailSchema, issueToken } from "./service";
@@ -13,7 +14,8 @@ import { destroyUserSessions, type SessionUser } from "./session";
 export type TeamMember = {
   id: number;
   name: string;
-  email: string;
+  email: string | null;
+  phone: string | null;
   role: UserRole;
   /** Every role of the login (salesperson + delivery can be combined). */
   roles: UserRole[];
@@ -32,6 +34,7 @@ export async function listTeam(actor: SessionUser): Promise<TeamMember[]> {
       id: users.id,
       name: users.name,
       email: users.email,
+      phone: users.phone,
       role: users.role,
       roles: users.roles,
       status: users.status,
@@ -69,11 +72,11 @@ async function checkEmployee(actor: SessionUser, id: number | null | undefined, 
   const has = normRoles(emp.roles?.length ? emp.roles : [emp.role]);
   if (!has.includes(role) && !opts.syncRole) throw new DomainError(`${emp.name} is not ${ROLE_WORD[role]}. Pick an employee with that role, or change their role in Setup → Employees.`);
   const [taken] = await authDb
-    .select({ id: users.id, email: users.email })
+    .select({ id: users.id, login: sql<string>`coalesce(${users.email}, ${users.phone})` })
     .from(users)
     .where(and(eq(users.distributorId, actor.distributorId), eq(users.salespersonId, emp.id), opts.exceptUserId ? ne(users.id, opts.exceptUserId) : undefined))
     .limit(1);
-  if (taken) throw new DomainError(`${emp.name} already has a login (${taken.email}).`);
+  if (taken) throw new DomainError(`${emp.name} already has a login (${taken.login}).`);
   if (!has.includes(role)) {
     await runAsTenant(actor.distributorId, () => db.update(salespersons).set({ role, roles: [role] }).where(eq(salespersons.id, emp.id)));
     return { ...emp, roles: [role] };
@@ -95,12 +98,39 @@ async function otherActiveAdmins(actor: SessionUser, exceptUserId: number) {
   return r.n;
 }
 
-export const inviteInput = z.object({
-  role: z.enum(USER_ROLES, { error: "Pick a role" }),
-  /** The employee this login is for (Setup → Employees). Their name becomes the login's name. */
-  salespersonId: z.coerce.number({ error: "Pick the employee this login is for" }).int().positive("Pick the employee this login is for"),
-  email: emailSchema,
-});
+/** Email and/or phone: what the person signs in with. At least one; blanks mean "none". */
+const loginIds = {
+  email: z.preprocess((v) => (typeof v === "string" && v.trim() === "" ? undefined : v), emailSchema.optional()),
+  phone: z
+    .string()
+    .optional()
+    .transform((v, ctx) => {
+      if (!v?.trim()) return undefined;
+      const p = normalizePhone(v);
+      if (!p) ctx.addIssue({ code: "custom", message: "Enter a valid phone number, e.g. 0300 1234567" });
+      return p ?? undefined;
+    }),
+};
+const needOne = (v: { email?: string; phone?: string }) => !!(v.email || v.phone);
+const NEED_ONE_MSG = "Enter an email or a phone number";
+
+/** A unique index hit on insert/update: which login id is already taken. */
+function takenError(e: unknown): never {
+  const c = (e as { cause?: { code?: string; constraint?: string } })?.cause ?? (e as { code?: string; constraint?: string });
+  if (c?.code === "23505") {
+    throw new DomainError(c.constraint === "users_phone_uq" ? "A login with this phone number already exists" : "A login with this email already exists");
+  }
+  throw e;
+}
+
+export const inviteInput = z
+  .object({
+    role: z.enum(USER_ROLES, { error: "Pick a role" }),
+    /** The employee this login is for (Setup → Employees). Their name becomes the login's name. */
+    salespersonId: z.coerce.number({ error: "Pick the employee this login is for" }).int().positive("Pick the employee this login is for"),
+    ...loginIds,
+  })
+  .refine(needOne, { message: NEED_ONE_MSG, path: ["email"] });
 
 /** Create a login in `invited` state and a one-time link for the person to set their own password. */
 export async function inviteUser(actor: SessionUser, input: unknown) {
@@ -110,12 +140,19 @@ export async function inviteUser(actor: SessionUser, input: unknown) {
   try {
     [user] = await authDb
       .insert(users)
-      .values({ distributorId: actor.distributorId, name: emp.name, email: v.email, role: v.role, roles: emp.roles, status: "invited", salespersonId: emp.id })
+      .values({
+        distributorId: actor.distributorId,
+        name: emp.name,
+        email: v.email ?? null,
+        phone: v.phone ?? null,
+        role: v.role,
+        roles: emp.roles,
+        status: "invited",
+        salespersonId: emp.id,
+      })
       .returning();
   } catch (e) {
-    const code = (e as { cause?: { code?: string } })?.cause?.code ?? (e as { code?: string })?.code;
-    if (code === "23505") throw new DomainError("A login with this email already exists");
-    throw e;
+    takenError(e);
   }
   const link = await issueToken(user.id, "invite", actor.id);
   return { user, ...link };
@@ -129,13 +166,18 @@ export async function newLink(actor: SessionUser, userId: number) {
   return { user: u, kind: (u.passwordHash ? "reset" : "invite") as "invite" | "reset", ...link };
 }
 
+/** Email/phone are optional here: leave both out to keep the current ones. */
 export const updateInput = z.object({
   role: z.enum(USER_ROLES, { error: "Pick a role" }),
   salespersonId: z.coerce.number({ error: "Pick the employee this login is for" }).int().positive("Pick the employee this login is for"),
+  ...loginIds,
 });
 
 export async function updateUser(actor: SessionUser, userId: number, input: unknown) {
   const v = updateInput.parse(input);
+  const raw = (input ?? {}) as Record<string, unknown>;
+  const ids = "email" in raw || "phone" in raw ? { email: v.email ?? null, phone: v.phone ?? null } : {};
+  if ("email" in ids && !needOne({ email: ids.email ?? undefined, phone: ids.phone ?? undefined })) throw new DomainError(NEED_ONE_MSG);
   const u = await targetOf(actor, userId);
   if (u.role === "admin" && v.role !== "admin" && u.status === "active" && (await otherActiveAdmins(actor, u.id)) === 0) {
     throw new DomainError("Keep at least one active admin");
@@ -143,7 +185,11 @@ export async function updateUser(actor: SessionUser, userId: number, input: unkn
   if (u.id === actor.id && v.role !== "admin") throw new DomainError("You can't remove your own admin role");
   // Keeping the same employee while changing the role moves that employee to the new role too.
   const emp = await checkEmployee(actor, v.salespersonId, v.role, { exceptUserId: u.id, syncRole: v.salespersonId === u.salespersonId });
-  await authDb.update(users).set({ name: emp.name, role: v.role, roles: emp.roles, salespersonId: emp.id }).where(eq(users.id, u.id));
+  await authDb
+    .update(users)
+    .set({ name: emp.name, role: v.role, roles: emp.roles, salespersonId: emp.id, ...ids })
+    .where(eq(users.id, u.id))
+    .catch(takenError);
   // Roles changed → drop their sessions so the new permissions apply from the next sign-in.
   const before = normRoles(u.roles?.length ? u.roles : [u.role]);
   if (u.role !== v.role || before.join() !== emp.roles.join()) await destroyUserSessions(u.id);

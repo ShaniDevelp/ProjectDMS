@@ -1,5 +1,5 @@
 import "server-only";
-import { and, eq, gt, lt, ne } from "drizzle-orm";
+import { and, eq, gt, lt, ne, sql } from "drizzle-orm";
 import { authDb } from "@/db";
 import { distributors, sessions, users, type UserRole } from "@/db/schema";
 import { hashToken, newToken } from "./tokens";
@@ -10,6 +10,7 @@ export const SESSION_DAYS = 14;
 export type SessionUser = {
   id: number;
   name: string;
+  /** What they sign in with, for display: the email, or the phone number when the login has no email. */
   email: string;
   /** The role in use now: picked at sign-in or by switching. */
   role: UserRole;
@@ -39,7 +40,7 @@ export async function findSessionUser(token: string): Promise<SessionUser | null
     .select({
       id: users.id,
       name: users.name,
-      email: users.email,
+      email: sql<string>`coalesce(${users.email}, ${users.phone})`,
       mainRole: users.role,
       roles: users.roles,
       sessionRole: sessions.role,

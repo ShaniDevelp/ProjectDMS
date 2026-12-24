@@ -16,7 +16,7 @@ export default async function TeamPage() {
   const [team, sp] = await Promise.all([
     listTeam(me),
     db
-      .select({ id: salespersons.id, name: salespersons.name, role: salespersons.role, roles: salespersons.roles, active: salespersons.active })
+      .select({ id: salespersons.id, name: salespersons.name, phone: salespersons.phone, role: salespersons.role, roles: salespersons.roles, active: salespersons.active })
       .from(salespersons)
       .orderBy(asc(salespersons.name)),
   ]);

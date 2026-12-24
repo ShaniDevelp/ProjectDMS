@@ -959,7 +959,7 @@ export async function mastersList(kind: string) {
             AND i.date >= date_trunc('month', current_date)) AS sales_month,
           (SELECT coalesce(sum(pl.amount), 0) FROM party_ledger pl JOIN customers c ON c.id = pl.party_id
             WHERE pl.party_type = 'customer' AND 'salesperson' = ANY(s.roles) AND ${coversShop(sql`s.id`)}) AS owed,
-          (SELECT u.email FROM users u WHERE u.salesperson_id = s.id ORDER BY u.id LIMIT 1) AS login_email
+          (SELECT coalesce(u.email, u.phone) FROM users u WHERE u.salesperson_id = s.id ORDER BY u.id LIMIT 1) AS login_email
         FROM salespersons s ORDER BY s.name`);
     case "territories":
       return q(sql`SELECT t.*, p.name AS parent, CASE WHEN t.parent_id IS NULL THEN 'city' ELSE 'area' END AS level,

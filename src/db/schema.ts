@@ -12,6 +12,7 @@ import {
   primaryKey,
   uniqueIndex,
   index,
+  check,
   customType,
   jsonb,
   type AnyPgColumn,
@@ -56,8 +57,10 @@ export const users = pgTable(
     id: serial("id").primaryKey(),
     distributorId: integer("distributor_id").notNull().references(() => distributors.id),
     name: text("name").notNull(),
-    /** Stored lowercased. One email = one login across the whole platform. */
-    email: text("email").notNull(),
+    /** Stored lowercased. One email = one login across the whole platform. A login has an email, a phone, or both. */
+    email: text("email"),
+    /** Stored normalized (+923001234567, see src/lib/phone.ts). Riders often have no email and sign in with this. */
+    phone: text("phone"),
     /** Main role (the first of `roles`). */
     role: text("role", { enum: USER_ROLES }).notNull(),
     /** Every role this login may use (salesperson + delivery can be combined). A DB trigger keeps `role` inside it. */
@@ -72,7 +75,12 @@ export const users = pgTable(
     lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
     createdAt: createdAt(),
   },
-  (t) => [uniqueIndex("users_email_uq").on(t.email), index("users_distributor_idx").on(t.distributorId)],
+  (t) => [
+    uniqueIndex("users_email_uq").on(t.email),
+    uniqueIndex("users_phone_uq").on(t.phone),
+    index("users_distributor_idx").on(t.distributorId),
+    check("users_login_ck", sql`${t.email} IS NOT NULL OR ${t.phone} IS NOT NULL`),
+  ],
 );
 
 export const sessions = pgTable(

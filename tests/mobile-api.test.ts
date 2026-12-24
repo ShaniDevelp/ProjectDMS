@@ -40,9 +40,9 @@ beforeEach(async () => {
   await resetDb();
   s = await seedBasics();
   const [d] = await authDb.select().from(distributors);
-  repEmail = (await makeUser(d.id, { role: "salesperson", roles: ["salesperson"], salespersonId: s.ali.id })).email;
-  driverEmail = (await makeUser(d.id, { role: "delivery", roles: ["delivery"] })).email;
-  adminEmail = (await makeUser(d.id)).email;
+  repEmail = (await makeUser(d.id, { role: "salesperson", roles: ["salesperson"], salespersonId: s.ali.id })).email!;
+  driverEmail = (await makeUser(d.id, { role: "delivery", roles: ["delivery"] })).email!;
+  adminEmail = (await makeUser(d.id)).email!;
   setTenantOverride(null);
   req.bearer = undefined;
 });

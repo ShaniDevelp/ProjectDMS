@@ -3,6 +3,7 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { authDb } from "@/db";
 import { distributors, USER_ROLES, userTokens, users, type UserRole } from "@/db/schema";
+import { normalizePhone } from "@/lib/phone";
 import { normRoles } from "@/lib/roles";
 import { DomainError } from "../util";
 import { hashPassword, verifyDummy, verifyPassword } from "./password";
@@ -16,7 +17,7 @@ export const passwordSchema = z.string().min(8, "Password must be at least 8 cha
 export const MAX_FAILED_LOGINS = 5;
 export const LOCK_MINUTES = 15;
 export const INVITE_HOURS = 72;
-const GENERIC_LOGIN_ERROR = "Invalid email or password";
+const GENERIC_LOGIN_ERROR = "Invalid email/phone or password";
 
 type Ctx = { ip: string; userAgent?: string | null };
 
@@ -52,7 +53,8 @@ export async function signUp(input: unknown, ctx: Ctx) {
 }
 
 export const loginInput = z.object({
-  email: emailSchema,
+  /** Email or phone number (the field keeps its old name so older apps still work). */
+  email: z.string().trim().min(1).max(254),
   password: z.string().min(1, "Password is required").max(128),
   /** Which role to sign in as, for a login that has more than one. */
   role: z.enum(USER_ROLES).optional(),
@@ -72,14 +74,32 @@ export function loginRole(u: { role: UserRole; roles?: UserRole[] | null }, want
   return { choose: roles };
 }
 
-/** Verify credentials. Throws a generic error for any failure so emails can't be probed. */
+/** The login an email or phone number belongs to, if any. */
+export async function findLogin(id: string) {
+  const email = id.includes("@") ? emailSchema.safeParse(id) : null;
+  const phone = email ? null : normalizePhone(id);
+  if (!email?.success && !phone) return undefined;
+  const [u] = await authDb
+    .select()
+    .from(users)
+    .where(email?.success ? eq(users.email, email.data) : eq(users.phone, phone!));
+  return u;
+}
+
+/** Whether a password is just the person's own email or phone. */
+export function isOwnLogin(pw: string, u: { email: string | null; phone?: string | null }) {
+  const p = pw.trim().toLowerCase();
+  return (!!u.email && p === u.email) || (!!u.phone && normalizePhone(p) === u.phone);
+}
+
+/** Verify credentials. Throws a generic error for any failure so emails and phones can't be probed. */
 export async function login(input: unknown, ctx: Ctx) {
   const parsed = loginInput.safeParse(input);
   if (!parsed.success) throw new DomainError(GENERIC_LOGIN_ERROR);
   const { email, password } = parsed.data;
   if (!(await allow(`login:${ctx.ip}`, 30, 900))) throw new DomainError("Too many attempts. Try again in a few minutes.");
 
-  const [u] = await authDb.select().from(users).where(eq(users.email, email));
+  const u = await findLogin(email);
   if (!u || !u.passwordHash) {
     await verifyDummy(password);
     throw new DomainError(GENERIC_LOGIN_ERROR);
@@ -121,7 +141,15 @@ export async function issueToken(userId: number, kind: "invite" | "reset", creat
   return { token, expiresAt };
 }
 
-export type TokenInfo = { kind: "invite" | "reset"; userId: number; name: string; email: string; role: UserRole; distributorName: string };
+export type TokenInfo = {
+  kind: "invite" | "reset";
+  userId: number;
+  name: string;
+  email: string | null;
+  phone: string | null;
+  role: UserRole;
+  distributorName: string;
+};
 
 /** Who a link is for, or null if it is unknown, used, expired, or the account is disabled. */
 export async function peekToken(token: string): Promise<TokenInfo | null> {
@@ -132,6 +160,7 @@ export async function peekToken(token: string): Promise<TokenInfo | null> {
       userId: users.id,
       name: users.name,
       email: users.email,
+      phone: users.phone,
       role: users.role,
       status: users.status,
       distributorName: distributors.name,
@@ -143,7 +172,7 @@ export async function peekToken(token: string): Promise<TokenInfo | null> {
     .innerJoin(distributors, eq(distributors.id, users.distributorId))
     .where(eq(userTokens.tokenHash, hashToken(token)));
   if (!row || row.usedAt || row.expiresAt <= new Date() || row.status === "disabled") return null;
-  return { kind: row.kind, userId: row.userId, name: row.name, email: row.email, role: row.role, distributorName: row.distributorName };
+  return { kind: row.kind, userId: row.userId, name: row.name, email: row.email, phone: row.phone, role: row.role, distributorName: row.distributorName };
 }
 
 /** Use a link to set a password. Single use; also signs the user out everywhere else. */
@@ -151,7 +180,7 @@ export async function consumeToken(token: string, password: string) {
   const pw = passwordSchema.parse(password);
   const info = await peekToken(token);
   if (!info) throw new DomainError("This link is invalid or has expired. Ask your administrator for a new one.");
-  if (pw.toLowerCase() === info.email) throw new DomainError("Password must not be your email");
+  if (isOwnLogin(pw, info)) throw new DomainError("Password must not be your email or phone");
   const passwordHash = await hashPassword(pw);
   const user = await authDb.transaction(async (tx) => {
     // Claim atomically so two simultaneous uses can't both succeed.
@@ -177,7 +206,7 @@ export async function changePassword(userId: number, current: string, next: stri
   const pw = passwordSchema.parse(next);
   const [u] = await authDb.select().from(users).where(eq(users.id, userId));
   if (!u?.passwordHash || !(await verifyPassword(current, u.passwordHash))) throw new DomainError("Current password is incorrect");
-  if (pw.toLowerCase() === u.email) throw new DomainError("Password must not be your email");
+  if (isOwnLogin(pw, u)) throw new DomainError("Password must not be your email or phone");
   await authDb.update(users).set({ passwordHash: await hashPassword(pw) }).where(eq(users.id, userId));
   await destroyUserSessions(userId, keepSessionId);
 }

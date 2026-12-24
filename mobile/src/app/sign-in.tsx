@@ -18,7 +18,7 @@ export default function SignIn() {
   const [busy, setBusy] = useState(false);
 
   const submit = async () => {
-    if (!email.trim() || !password) return setError("Enter your email and password");
+    if (!email.trim() || !password) return setError("Enter your email or phone and password");
     if (choose && !role) return setError("Choose how to sign in");
     setBusy(true);
     setError(null);
@@ -39,8 +39,8 @@ export default function SignIn() {
             </View>
             <Text style={{ fontSize: 24, fontWeight: "800", color: C.text }}>Bayyan</Text>
           </View>
-          <Field label="Email">
-            <Input value={email} onChangeText={setEmail} autoCapitalize="none" autoComplete="email" keyboardType="email-address" textContentType="username" />
+          <Field label="Email or phone">
+            <Input value={email} onChangeText={setEmail} autoCapitalize="none" autoCorrect={false} autoComplete="username" textContentType="username" />
           </Field>
           <Field label="Password">
             <Input value={password} onChangeText={setPassword} secureTextEntry autoComplete="password" textContentType="password" onSubmitEditing={submit} />

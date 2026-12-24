@@ -6,7 +6,7 @@ import { inviteUser, newLink, revokeInvite, setActive, updateUser } from "@/serv
 import { DomainError } from "@/server/util";
 
 export type TeamResult =
-  | { ok: true; /** Relative link to hand to the person; the client adds the site origin. */ path?: string; kind?: "invite" | "reset"; name?: string; expiresAt?: string }
+  | { ok: true; /** Relative link to hand to the person; the client adds the site origin. */ path?: string; kind?: "invite" | "reset"; name?: string; expiresAt?: string; /** WhatsApp the link straight to this number. */ phone?: string | null }
   | { ok: false; error: string };
 
 function fail(e: unknown): TeamResult {
@@ -20,7 +20,7 @@ export async function inviteUserAction(input: unknown): Promise<TeamResult> {
   try {
     const me = await authorize("admin");
     const r = await inviteUser(me, input);
-    return { ok: true, path: `/accept/${r.token}`, kind: "invite", name: r.user.name, expiresAt: r.expiresAt.toISOString() };
+    return { ok: true, path: `/accept/${r.token}`, kind: "invite", name: r.user.name, expiresAt: r.expiresAt.toISOString(), phone: r.user.phone };
   } catch (e) {
     return fail(e);
   }
@@ -31,7 +31,7 @@ export async function newLinkAction(userId: number): Promise<TeamResult> {
   try {
     const me = await authorize("admin");
     const r = await newLink(me, Number(userId));
-    return { ok: true, path: `/accept/${r.token}`, kind: r.kind, name: r.user.name, expiresAt: r.expiresAt.toISOString() };
+    return { ok: true, path: `/accept/${r.token}`, kind: r.kind, name: r.user.name, expiresAt: r.expiresAt.toISOString(), phone: r.user.phone };
   } catch (e) {
     return fail(e);
   }

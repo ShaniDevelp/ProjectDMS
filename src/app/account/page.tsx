@@ -13,7 +13,7 @@ export default async function AccountPage() {
   const business = me.role === "admin" ? await getBusiness(me.distributorId) : null;
   const rows: [string, string][] = [
     ["Name", me.name],
-    ["Email", me.email],
+    [me.email.includes("@") ? "Email" : "Phone", me.email],
     ["Role", me.roles.length > 1 ? me.roles.map((r) => ROLE_LABEL[r]).join(" + ") : ROLE_LABEL[me.role]],
     ["Business", me.distributorName],
   ];

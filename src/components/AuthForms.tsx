@@ -82,8 +82,8 @@ export function LoginForm({ next }: { next: string }) {
     <form onSubmit={submit} className="space-y-4">
       <FormAlert>{error}</FormAlert>
       <div>
-        <label htmlFor="email" className="label">Email</label>
-        <input id="email" name="email" type="email" autoComplete="username" autoFocus required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@business.com" className="input" />
+        <label htmlFor="email" className="label">Email or phone</label>
+        <input id="email" name="email" type="text" autoComplete="username" autoCapitalize="none" spellCheck={false} autoFocus required value={email} onChange={(e) => setEmail(e.target.value)} className="input" />
       </div>
       <div>
         <label htmlFor="password" className="label">Password</label>

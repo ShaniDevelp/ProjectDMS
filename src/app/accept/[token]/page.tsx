@@ -2,6 +2,7 @@ import { ArrowLeftIcon, LinkIcon } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { AuthCard } from "@/components/AuthCard";
+import { formatPhone } from "@/lib/phone";
 import { AcceptForm } from "@/components/AuthForms";
 import { ROLE_LABEL } from "@/lib/roles";
 import { peekToken } from "@/server/auth/service";
@@ -41,7 +42,7 @@ export default async function AcceptPage({ params }: PageProps<"/accept/[token]"
           ) : (
             <>Resetting the password for your {info.distributorName} login.</>
           )}{" "}
-          Sign in with <b>{info.email}</b>.
+          Sign in with <b>{info.email ?? formatPhone(info.phone)}</b>.
         </>
       }
     >

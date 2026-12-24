@@ -4,7 +4,7 @@ import { eq, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { authDb } from "@/db";
-import { distributors } from "@/db/schema";
+import { distributors, subscriptionPayments } from "@/db/schema";
 import { getCurrentUser } from "@/server/auth/dal";
 import { isSuperAdmin } from "@/server/auth/super";
 
@@ -24,7 +24,7 @@ export async function setTrialEndAction(input: unknown): Promise<{ ok: true } | 
   return { ok: true };
 }
 
-const Pay = z.object({ id: z.number().int().positive(), plan: z.enum(["starter", "growth", "scale"]), months: z.number().int().min(1).max(36) });
+const Pay = z.object({ id: z.number().int().positive(), plan: z.enum(["starter", "growth", "scale"]), months: z.number().int().min(1).max(36), amount: z.number().min(0).max(1e9).optional() });
 
 /** Platform owner only: a payment came in. Extends "paid until" from today (or from the current end if it is further) and switches the business on. */
 export async function recordPaymentAction(input: unknown): Promise<{ ok: true } | { ok: false; error: string }> {
@@ -32,15 +32,27 @@ export async function recordPaymentAction(input: unknown): Promise<{ ok: true } 
   if (!me || !isSuperAdmin(me)) return { ok: false, error: "You are not allowed to do that" };
   const p = Pay.safeParse(input);
   if (!p.success) return { ok: false, error: p.error.issues[0]?.message ?? "Check the form" };
-  const [row] = await authDb
-    .update(distributors)
-    .set({
-      paidUntil: sql`(greatest(coalesce(${distributors.paidUntil}, current_date), current_date) + make_interval(months => ${p.data.months}))::date`,
+  const row = await authDb.transaction(async (tx) => {
+    const [r] = await tx
+      .update(distributors)
+      .set({
+        paidUntil: sql`(greatest(coalesce(${distributors.paidUntil}, current_date), current_date) + make_interval(months => ${p.data.months}))::date`,
+        plan: p.data.plan,
+        active: true,
+      })
+      .where(eq(distributors.id, p.data.id))
+      .returning({ id: distributors.id, paidUntil: distributors.paidUntil });
+    if (!r?.paidUntil) return null;
+    await tx.insert(subscriptionPayments).values({
+      distributorId: r.id,
       plan: p.data.plan,
-      active: true,
-    })
-    .where(eq(distributors.id, p.data.id))
-    .returning({ id: distributors.id });
+      months: p.data.months,
+      amount: p.data.amount ? String(p.data.amount) : null,
+      paidUntil: r.paidUntil,
+      recordedBy: me.id,
+    });
+    return r;
+  });
   if (!row) return { ok: false, error: "Business not found" };
   revalidatePath("/super");
   return { ok: true };

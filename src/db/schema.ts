@@ -54,6 +54,25 @@ export const distributors = pgTable("distributors", {
   createdAt: createdAt(),
 });
 
+/** Every payment the platform owner recorded for a business (read on /super). Not row-level-secured, like distributors. */
+export const subscriptionPayments = pgTable(
+  "subscription_payments",
+  {
+    id: serial("id").primaryKey(),
+    distributorId: integer("distributor_id").notNull().references(() => distributors.id),
+    plan: text("plan", { enum: ["starter", "growth", "scale"] }).notNull(),
+    months: integer("months").notNull(),
+    /** Rupees received, when the owner typed it. */
+    amount: numeric("amount", { precision: 12, scale: 2 }),
+    /** "Paid until" after this payment. */
+    paidUntil: date("paid_until", { mode: "string" }).notNull(),
+    /** Who recorded it (null once that login is gone). */
+    recordedBy: integer("recorded_by"),
+    createdAt: createdAt(),
+  },
+  (t) => [index("subscription_payments_distributor_idx").on(t.distributorId)],
+);
+
 export const USER_ROLES = ["admin", "salesperson", "delivery"] as const;
 export type UserRole = (typeof USER_ROLES)[number];
 

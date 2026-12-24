@@ -5,7 +5,7 @@ import { PaymentEditor } from "@/components/PaymentEditor";
 import { TrialEditor } from "@/components/TrialEditor";
 import { Badge, Card, PageHeader, Stat } from "@/components/ui";
 import { authDb } from "@/db";
-import { distributors, users } from "@/db/schema";
+import { distributors, subscriptionPayments, users } from "@/db/schema";
 import { subscriptionOf } from "@/lib/billing";
 import { PLANS } from "@/lib/landing-content";
 import { requireSuperAdmin } from "@/server/auth/super";
@@ -34,6 +34,23 @@ export default async function SuperPage() {
     .leftJoin(users, eq(users.distributorId, distributors.id))
     .groupBy(distributors.id)
     .orderBy(desc(distributors.createdAt));
+
+  const payments = await authDb
+    .select({
+      id: subscriptionPayments.id,
+      business: distributors.name,
+      plan: subscriptionPayments.plan,
+      months: subscriptionPayments.months,
+      amount: subscriptionPayments.amount,
+      paidUntil: subscriptionPayments.paidUntil,
+      by: users.name,
+      at: subscriptionPayments.createdAt,
+    })
+    .from(subscriptionPayments)
+    .innerJoin(distributors, eq(distributors.id, subscriptionPayments.distributorId))
+    .leftJoin(users, eq(users.id, subscriptionPayments.recordedBy))
+    .orderBy(desc(subscriptionPayments.createdAt))
+    .limit(100);
 
   const list = rows.map((r) => ({ ...r, sub: subscriptionOf({ trialEndsAt: r.trialEndsAt, paidUntil: r.paidUntil }) }));
   const n = (s: "trial" | "active" | "expired") => list.filter((r) => r.sub.status === s).length;
@@ -92,6 +109,42 @@ export default async function SuperPage() {
             </tbody>
           </table>
         </div>
+      </Card>
+    
+      <h2 className="mt-8 mb-3 text-sm font-semibold">Payments</h2>
+      <Card>
+        {payments.length === 0 ? (
+          <div className="px-4 py-6 text-sm text-muted-foreground">No payments recorded yet.</div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b text-left text-xs font-medium text-muted-foreground">
+                  <th className="px-4 py-2.5">Date</th>
+                  <th className="px-4 py-2.5">Business</th>
+                  <th className="px-4 py-2.5">Plan</th>
+                  <th className="px-4 py-2.5">Months</th>
+                  <th className="px-4 py-2.5 text-right">Amount</th>
+                  <th className="px-4 py-2.5">Paid until</th>
+                  <th className="px-4 py-2.5">Recorded by</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {payments.map((x) => (
+                  <tr key={x.id}>
+                    <td className="px-4 py-2.5 tabular-nums">{x.at.toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}</td>
+                    <td className="px-4 py-2.5 font-medium">{x.business}</td>
+                    <td className="px-4 py-2.5 capitalize">{x.plan}</td>
+                    <td className="px-4 py-2.5 tabular-nums">{x.months}</td>
+                    <td className="px-4 py-2.5 text-right tabular-nums">{x.amount ? `Rs ${Number(x.amount).toLocaleString("en-US")}` : "—"}</td>
+                    <td className="px-4 py-2.5 tabular-nums">{fmtDate(x.paidUntil)}</td>
+                    <td className="px-4 py-2.5">{x.by ?? "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </Card>
     </div>
   );

@@ -522,7 +522,7 @@ describe("tenant isolation (row-level security)", () => {
   });
 
   it("every table is either tenant-scoped with a policy or on the explicit allow-list", async () => {
-    const GLOBAL = new Set(["distributors", "users", "sessions", "user_tokens", "rate_limits"]);
+    const GLOBAL = new Set(["distributors", "users", "sessions", "user_tokens", "rate_limits", "subscription_payments"]);
     const r = await authDb.execute<{ t: string; has_col: boolean; rls: boolean; forced: boolean; policies: number }>(sql`
       SELECT c.relname AS t,
         EXISTS (SELECT 1 FROM information_schema.columns k WHERE k.table_name = c.relname AND k.table_schema = 'public' AND k.column_name = 'distributor_id') AS has_col,

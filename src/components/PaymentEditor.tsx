@@ -7,6 +7,7 @@ import { recordPaymentAction, setActiveAction } from "@/app/super/actions";
 export function PaymentEditor({ id, active, plan }: { id: number; active: boolean; plan: string }) {
   const [p, setPlan] = useState(plan === "starter" || plan === "growth" || plan === "scale" ? plan : "growth");
   const [months, setMonths] = useState(1);
+  const [amount, setAmount] = useState("");
   const [error, setError] = useState("");
   const [pending, start] = useTransition();
 
@@ -32,7 +33,12 @@ export function PaymentEditor({ id, active, plan }: { id: number; active: boolea
           </option>
         ))}
       </select>
-      <button type="button" disabled={pending} onClick={() => run(() => recordPaymentAction({ id, plan: p, months }))} className="h-8 rounded-md bg-emerald-600 px-2.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-40">
+      <input type="number" min={0} inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="Rs" className={`${sel} w-20`} aria-label="Amount received" />
+      <button type="button" disabled={pending} onClick={() => run(async () => {
+            const r = await recordPaymentAction({ id, plan: p, months, amount: amount ? Number(amount) : undefined });
+            if (r.ok) setAmount("");
+            return r;
+          })} className="h-8 rounded-md bg-emerald-600 px-2.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-40">
         Paid
       </button>
       <button type="button" disabled={pending} onClick={() => run(() => setActiveAction({ id, active: !active }))} className="h-8 rounded-md border px-2.5 text-xs font-medium hover:bg-muted disabled:opacity-40">

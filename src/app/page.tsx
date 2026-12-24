@@ -20,9 +20,11 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { AppDownload } from "@/components/AppDownload";
 import { SalesColumns } from "@/components/DashboardCharts";
 import { EmptyState, NextActionLink } from "@/components/DmsListKit";
 import { customerLedgerHref } from "@/components/ui";
+import { currentRelease } from "@/lib/app-release";
 import { docHref, fmtMoney, fmtQty, rsShort } from "@/lib/docs-meta";
 import { cn } from "@/lib/utils";
 import { getCurrentUser } from "@/server/auth/dal";
@@ -204,6 +206,8 @@ export default async function Dashboard() {
     slate: "bg-muted text-muted-foreground",
   };
 
+  const release = currentRelease();
+
   return (
     <div className="space-y-5">
       {/* ───── Header ───── */}
@@ -212,6 +216,7 @@ export default async function Dashboard() {
           <h1 className="text-2xl font-semibold tracking-tight">Dashboard</h1>
           <p className="mt-1 text-sm text-muted-foreground">{longDate(d.today)}</p>
         </div>
+        <AppDownload apkUrl={release.url} meta={[release.version && `v${release.version}`, release.size].filter(Boolean).join(" · ")} />
       </div>
 
       {/* ───── Quick actions ───── */}

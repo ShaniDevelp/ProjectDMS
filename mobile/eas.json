@@ -12,14 +12,16 @@
       },
       "env": {
         "EXPO_PUBLIC_API_URL": "https://project-dms-kappa.vercel.app"
-      }
+      },
+      "environment": "production"
     },
     "production": {
       "channel": "production",
       "autoIncrement": true,
       "env": {
         "EXPO_PUBLIC_API_URL": "https://project-dms-kappa.vercel.app"
-      }
+      },
+      "environment": "production"
     }
   }
 }

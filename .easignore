@@ -10,3 +10,4 @@
 !/mobile/.env.example
 *.jks
 *.pem
+/mobile/google-services.json

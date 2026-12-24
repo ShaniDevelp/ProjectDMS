@@ -41,3 +41,6 @@ example
 # generated native folders
 /ios
 /android
+
+# Firebase config (EAS Build uses the GOOGLE_SERVICES_JSON secret file)
+google-services.json

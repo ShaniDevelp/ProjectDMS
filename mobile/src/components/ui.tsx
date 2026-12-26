@@ -1,6 +1,6 @@
 import { Ionicons } from "@expo/vector-icons";
 import type { ComponentProps, ReactNode } from "react";
-import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View, type StyleProp, type TextInputProps, type ViewStyle } from "react-native";
+import { ActivityIndicator, KeyboardAvoidingView, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View, type StyleProp, type TextInputProps, type ViewStyle } from "react-native";
 import type { Tone } from "@/lib/types";
 
 export const C = {
@@ -27,10 +27,16 @@ const TONES: Record<Tone, { bg: string; fg: string }> = {
 
 export type IconName = ComponentProps<typeof Ionicons>["name"];
 
+/**
+ * Lifts a screen above the keyboard. Android draws edge-to-edge, so the window no longer resizes by itself:
+ * it needs "padding" there too, or the keyboard covers the fields.
+ */
+export const KEYBOARD_BEHAVIOR = "padding" as const;
+
 /** Scrolling page with pull-to-refresh. */
 export function Page({ children, refreshing, onRefresh, footer }: { children: ReactNode; refreshing?: boolean; onRefresh?: () => void; footer?: ReactNode }) {
   return (
-    <View style={{ flex: 1, backgroundColor: C.bg }}>
+    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: C.bg }} behavior={KEYBOARD_BEHAVIOR}>
       <ScrollView
         contentContainerStyle={{ padding: 16, gap: 12, paddingBottom: footer ? 24 : 40 }}
         keyboardShouldPersistTaps="handled"
@@ -39,7 +45,7 @@ export function Page({ children, refreshing, onRefresh, footer }: { children: Re
         {children}
       </ScrollView>
       {footer && <View style={s.footer}>{footer}</View>}
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 

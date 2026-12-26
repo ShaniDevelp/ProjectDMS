@@ -1,8 +1,8 @@
 import { router } from "expo-router";
 import { useState } from "react";
-import { KeyboardAvoidingView, Platform, ScrollView, Text, View } from "react-native";
+import { KeyboardAvoidingView, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { Button, C, Chips, ErrorBox, Field, Input } from "@/components/ui";
+import { Button, C, Chips, ErrorBox, Field, Input, KEYBOARD_BEHAVIOR } from "@/components/ui";
 import { useSession } from "@/lib/session";
 import type { Role } from "@/lib/types";
 
@@ -31,7 +31,7 @@ export default function SignIn() {
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: C.bg }}>
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={KEYBOARD_BEHAVIOR}>
         <ScrollView contentContainerStyle={{ flexGrow: 1, justifyContent: "center", padding: 24, gap: 18 }} keyboardShouldPersistTaps="handled">
           <View style={{ alignItems: "center", gap: 6, marginBottom: 8 }}>
             <View style={{ width: 64, height: 64, borderRadius: 18, backgroundColor: C.primary, alignItems: "center", justifyContent: "center" }}>

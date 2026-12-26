@@ -1,10 +1,10 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useState } from "react";
-import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, Switch, Text, View } from "react-native";
+import { KeyboardAvoidingView, Modal, Pressable, ScrollView, Switch, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { api } from "@/lib/api";
 import type { OrderOptions } from "@/lib/types";
-import { Button, C, ErrorBox, Field, Input } from "./ui";
+import { Button, C, ErrorBox, Field, Input, KEYBOARD_BEHAVIOR } from "./ui";
 
 type Item = OrderOptions["items"][number];
 
@@ -55,7 +55,7 @@ function Form({ name, onClose, onSaved }: { name: string; onClose: () => void; o
           <Ionicons name="close" size={26} color={C.text} />
         </Pressable>
       </View>
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={KEYBOARD_BEHAVIOR}>
         <ScrollView contentContainerStyle={{ padding: 16, gap: 14 }} keyboardShouldPersistTaps="handled">
           <Field label="Item name *">
             <Input value={f.name} onChangeText={set("name")} placeholder="e.g. Ivax 2gm" autoFocus={!name} />

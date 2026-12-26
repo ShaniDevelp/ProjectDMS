@@ -1,6 +1,7 @@
 /** All the copy of the public landing page (/welcome). Edit text and prices here, not in the page. */
 
 export type Plan = {
+  key: "starter" | "growth" | "scale";
   name: string;
   price: string;
   per: string;
@@ -13,6 +14,7 @@ export type Plan = {
 
 export const PLANS: Plan[] = [
   {
+    key: "starter",
     name: "Starter",
     price: "4,999",
     per: "per month",
@@ -20,8 +22,8 @@ export const PLANS: Plan[] = [
     cta: "Start free",
     href: "/signup",
     items: [
-      "Up to 3 logins",
-      "1 warehouse",
+      "Up to 5 logins",
+      "Unlimited warehouses and pharmacies",
       "Orders, invoices, returns and receipts",
       "Purchase orders, goods receipts, supplier bills",
       "Batch and expiry stock, first expiry out", "Free goods from companies, tracked and reported",
@@ -30,15 +32,16 @@ export const PLANS: Plan[] = [
     ],
   },
   {
-    name: "Growth",
-    price: "9,999",
+    key: "growth",
+    name: "Pro",
+    price: "7,999",
     per: "per month",
     blurb: "Salesmen on the road, riders on the bikes, you in control.",
     cta: "Start free",
     href: "/signup",
     featured: true,
     items: [
-      "Up to 15 logins, 5 warehouses, unlimited pharmacies",
+      "Up to 20 logins, unlimited warehouses and pharmacies",
       "Everything in Starter",
       "Orders taken at the pharmacy counter by your salesmen",
       "Live delivery board with cash handover",
@@ -48,6 +51,7 @@ export const PLANS: Plan[] = [
     ],
   },
   {
+    key: "scale",
     name: "Scale",
     price: "Custom",
     per: "talk to us",
@@ -55,8 +59,8 @@ export const PLANS: Plan[] = [
     cta: "Talk to us",
     href: "/signup",
     items: [
-      "Unlimited logins and warehouses",
-      "Everything in Growth",
+      "Unlimited logins, warehouses and pharmacies",
+      "Everything in Pro",
       "Import from your registers and Excel",
       "Onboarding and staff training",
       "Priority support on WhatsApp",

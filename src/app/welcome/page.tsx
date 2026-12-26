@@ -11,9 +11,11 @@ const display = Bricolage_Grotesque({ subsets: ["latin"], variable: "--font-disp
 const body = Figtree({ subsets: ["latin"], variable: "--font-body" });
 
 export const metadata: Metadata = {
+  metadataBase: new URL("https://www.bayyan.online"),
+  alternates: { canonical: "/" },
   title: { absolute: SITE.title },
   description: SITE.description,
-  openGraph: { title: SITE.title, description: SITE.description, type: "website", siteName: SITE.name },
+  openGraph: { title: SITE.title, description: SITE.description, type: "website", url: "/", siteName: SITE.name },
 };
 
 const jsonLd = {

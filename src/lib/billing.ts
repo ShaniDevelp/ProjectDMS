@@ -54,10 +54,13 @@ export function paymentMethods(env: Record<string, string | undefined> = process
 
 export type PlanKey = "trial" | "starter" | "growth" | "scale";
 
-/** What each plan allows. null = no limit. The free trial has everything the Growth plan has. */
-export const PLAN_LIMITS: Record<PlanKey, { logins: number | null; warehouses: number | null }> = {
-  trial: { logins: 15, warehouses: 5 },
-  starter: { logins: 3, warehouses: 1 },
-  growth: { logins: 15, warehouses: 5 },
-  scale: { logins: null, warehouses: null },
+/** What each plan allows. null = no limit. Warehouses and pharmacies are unlimited on every plan; the free trial has what Pro has. */
+export const PLAN_LIMITS: Record<PlanKey, { logins: number | null }> = {
+  trial: { logins: 20 },
+  starter: { logins: 5 },
+  growth: { logins: 20 },
+  scale: { logins: null },
 };
+
+/** How a plan is called on screen. (The stored key "growth" is the Pro plan.) */
+export const PLAN_LABEL: Record<PlanKey, string> = { trial: "Free trial", starter: "Starter", growth: "Pro", scale: "Scale" };

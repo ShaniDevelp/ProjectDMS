@@ -6,8 +6,7 @@ import { TrialEditor } from "@/components/TrialEditor";
 import { Badge, Card, PageHeader, Stat } from "@/components/ui";
 import { authDb } from "@/db";
 import { distributors, subscriptionPayments, users } from "@/db/schema";
-import { subscriptionOf } from "@/lib/billing";
-import { PLANS } from "@/lib/landing-content";
+import { PLAN_LABEL, subscriptionOf } from "@/lib/billing";
 import { requireSuperAdmin } from "@/server/auth/super";
 
 export const metadata: Metadata = { title: "All businesses · Bayyan" };
@@ -82,7 +81,7 @@ export default async function SuperPage() {
             </thead>
             <tbody className="divide-y">
               {list.map((r) => {
-                const planName = r.plan === "trial" ? "Free trial" : PLANS.find((p) => p.name.toLowerCase() === r.plan)?.name ?? r.plan;
+                const planName = PLAN_LABEL[r.plan];
                 return (
                   <tr key={r.id}>
                     <td className="px-4 py-2.5 font-medium">

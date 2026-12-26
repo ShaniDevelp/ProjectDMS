@@ -2,7 +2,7 @@ import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDocAction, saveMasterAction } from "@/app/actions";
 import { authDb, db, runAsTenant, setTenantOverride } from "@/db";
-import { items, salespersons, sessions, userTokens, users } from "@/db/schema";
+import { distributors, items, salespersons, sessions, userTokens, users } from "@/db/schema";
 import { authorize, AuthError } from "@/server/auth/dal";
 import { hashPassword, verifyPassword } from "@/server/auth/password";
 import { allow } from "@/server/auth/rate-limit";
@@ -130,6 +130,27 @@ describe("sessions", () => {
 /** An employee (Setup → Employees) in a distributor; every login is made for one. */
 const emp = (distributorId: number, name: string, role: "admin" | "salesperson" | "delivery") =>
   runAsTenant(distributorId, () => saveSalesperson({ name, role }));
+
+describe("plan login limit", () => {
+  it("stops new logins once the plan is full, and frees a seat when one is disabled", async () => {
+    const t = await newTenant("Capped");
+    const first = await makeUser(t.id); // the admin: seat 1 of 5 (Starter)
+    await authDb.update(distributors).set({ plan: "starter" }).where(eq(distributors.id, t.id));
+    const admin = await asSession(first.id);
+    const logins: number[] = [];
+    for (let i = 1; i < 5; i++) {
+      const e = await emp(admin.distributorId, `P${i}`, "salesperson");
+      logins.push((await inviteUser(admin, { email: `p${i}@example.com`, role: "salesperson", salespersonId: e.id })).user.id);
+    }
+    const extra = await emp(admin.distributorId, "Extra", "salesperson");
+    await expect(inviteUser(admin, { email: "extra@example.com", role: "salesperson", salespersonId: extra.id })).rejects.toThrow(/Starter plan allows 5 logins/);
+    await expect(savePerson(admin, { name: "Extra Two", roles: ["salesperson"], canSignIn: true, email: "extra2@example.com" })).rejects.toThrow(/allows 5 logins/);
+
+    await setActive(admin, logins[0], false);
+    await inviteUser(admin, { email: "extra@example.com", role: "salesperson", salespersonId: extra.id });
+    await expect(setActive(admin, logins[0], true)).rejects.toThrow(/allows 5 logins/);
+  });
+});
 
 describe("invite flow", () => {
   it("admin invites → person sets own password → can sign in; link is single use", async () => {

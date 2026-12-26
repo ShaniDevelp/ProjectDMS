@@ -3,6 +3,7 @@ import { and, asc, eq, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import { authDb, db, runAsTenant } from "@/db";
 import { salespersons, USER_ROLES, userTokens, users, type UserRole } from "@/db/schema";
+import { PLAN_LABEL, PLAN_LIMITS } from "@/lib/billing";
 import { normalizePhone } from "@/lib/phone";
 import { normRoles } from "@/lib/roles";
 import { DomainError } from "../util";
@@ -132,9 +133,20 @@ export const inviteInput = z
   })
   .refine(needOne, { message: NEED_ONE_MSG, path: ["email"] });
 
+/** A login that is not disabled uses one seat of the plan. Throws when the plan has none left (existing logins are never touched). */
+export async function assertLoginRoom(actor: SessionUser) {
+  const max = PLAN_LIMITS[actor.plan].logins;
+  if (max === null) return;
+  const [{ n }] = await authDb.select({ n: sql<number>`count(*)::int` }).from(users).where(and(eq(users.distributorId, actor.distributorId), ne(users.status, "disabled")));
+  if (n >= max) {
+    throw new DomainError(`The ${PLAN_LABEL[actor.plan]} plan allows ${max} logins and you have ${n}. Upgrade your plan on the Subscription page to add more.`);
+  }
+}
+
 /** Create a login in `invited` state and a one-time link for the person to set their own password. */
 export async function inviteUser(actor: SessionUser, input: unknown) {
   const v = inviteInput.parse(input);
+  await assertLoginRoom(actor);
   const emp = await checkEmployee(actor, v.salespersonId, v.role);
   let user;
   try {
@@ -205,6 +217,7 @@ export async function setActive(actor: SessionUser, userId: number, active: bool
     await authDb.update(users).set({ status: "disabled" }).where(eq(users.id, u.id));
     await destroyUserSessions(u.id);
   } else {
+    if (u.status === "disabled") await assertLoginRoom(actor);
     await authDb.update(users).set({ status: u.passwordHash ? "active" : "invited", failedLogins: 0, lockedUntil: null }).where(eq(users.id, u.id));
   }
 }
@@ -332,6 +345,9 @@ export async function savePerson(actor: SessionUser, input: unknown) {
   if (existing?.role === "admin" && existing.status === "active" && (!roles.includes("admin") || !signIn) && (await otherActiveAdmins(actor, existing.id)) === 0) {
     throw new DomainError("Keep at least one active admin");
   }
+
+  // A new login, or a disabled one coming back, needs a free seat on the plan.
+  if (signIn && (!existing || existing.status === "disabled")) await assertLoginRoom(actor);
 
   // Login ids: the email and/or the person's phone. When signing in, at least one; checked for duplicates first.
   const ids = { email: v.email ?? null, phone: normalizePhone(v.phone) };

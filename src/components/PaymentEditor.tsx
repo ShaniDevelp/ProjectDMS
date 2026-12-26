@@ -23,7 +23,7 @@ export function PaymentEditor({ id, active, plan }: { id: number; active: boolea
     <div className="flex flex-wrap items-center gap-1.5">
       <select value={p} onChange={(e) => setPlan(e.target.value)} className={sel} aria-label="Plan">
         <option value="starter">Starter</option>
-        <option value="growth">Growth</option>
+        <option value="growth">Pro</option>
         <option value="scale">Scale</option>
       </select>
       <select value={months} onChange={(e) => setMonths(Number(e.target.value))} className={sel} aria-label="Months">

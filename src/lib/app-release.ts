@@ -4,8 +4,8 @@
  * `min` is the oldest version still allowed to run: older apps are told they must update.
  */
 export const APP_RELEASE: { url: string | null; version: string; size: string; min: string } = {
-  url: "https://github.com/ShaniDevelp/ProjectDMS/releases/download/v1.1.0/bayyan-1.1.0.apk",
-  version: "1.1.0",
+  url: "https://expo.dev/artifacts/eas/fXW6V033TvKZwAoVN3wAfS30hylPcs3cJPVEv37XJYo.apk",
+  version: "1.1.1",
   size: "35 MB",
   min: "1.0.0",
 };

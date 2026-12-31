@@ -357,9 +357,10 @@ export default async function DocViewPage({ params }: PageProps<"/docs/[kind]/[i
                       {sp && (
                         <>
                           <td className="num whitespace-nowrap">{n(l.bonus_qty) ? n(l.bonus_qty) : <span className="text-muted-foreground/40">—</span>}</td>
-                          <td className="num whitespace-nowrap">{fmtMoney(n(l.tp))}</td>
+                          {/* Business rule: a bonus line shows its T.P (Net Rate 0); a line without bonus shows its Net Rate (T.P 0). */}
+                          <td className="num whitespace-nowrap">{fmtMoney(n(l.bonus_qty) ? n(l.tp) : 0)}</td>
                           <td className="num whitespace-nowrap">{n(l.disc_pct) ? `${n(l.disc_pct)}%` : <span className="text-muted-foreground/40">—</span>}</td>
-                          <td className="num whitespace-nowrap">{fmtMoney(sp.netRate)}</td>
+                          <td className="num whitespace-nowrap">{fmtMoney(n(l.bonus_qty) ? 0 : sp.netRate)}</td>
                           <td className="num whitespace-nowrap text-xs">{pctText(n(l.tax_pct), sp.tax)}</td>
                           <td className="num whitespace-nowrap text-xs">{pctText(n(l.awh_pct), sp.awh)}</td>
                         </>

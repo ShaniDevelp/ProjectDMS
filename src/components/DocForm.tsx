@@ -1298,7 +1298,7 @@ export function DocForm({
                           )}
                         </td>
                       ),
-                    net_rate: isSale && p ? <td className="num whitespace-nowrap pt-3.5 tabular-nums">{it ? fmtMoney(p.netRate) : <span className="text-muted-foreground/50">—</span>}</td> : null,
+                    net_rate: isSale && p ? <td className="num whitespace-nowrap pt-3.5 tabular-nums">{it ? fmtMoney(Number(l.bonus) > 0 ? 0 : p.netRate) : <span className="text-muted-foreground/50">—</span>}</td> : null,
                     tax: isSale && p ? (
                           <td>
                             <input

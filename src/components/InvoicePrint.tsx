@@ -113,9 +113,10 @@ export function InvoicePrint({ d, preview = false }: { d: InvoicePrintData; /** 
       case "batch": return [l.batchNo ?? "", "text-center"];
       case "expiry": return [l.expiry ?? "", "text-center"];
       case "quantity": return [String(l.qty), "text-center"];
-      case "rate": return [blankIfZero(l.tp), "text-right"];
+      // Business rule: a bonus line shows its T.P (Net Rate 0); a line without bonus shows its Net Rate (T.P 0).
+      case "rate": return [l.bonus ? blankIfZero(l.tp) : amt(0), "text-right"];
       case "bonus": return [l.bonus ? String(l.bonus) : "", "text-center"];
-      case "net_rate": return [amt(p.netRate), "text-right"];
+      case "net_rate": return [l.bonus ? amt(0) : amt(p.netRate), "text-right"];
       case "qty": return [String(l.qty + l.bonus), "text-center"];
       case "disc": return [l.discPct ? String(l.discPct) : "", "text-center"];
       case "tax": return [blankIfZero(p.tax), "text-right"];

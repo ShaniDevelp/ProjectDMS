@@ -38,6 +38,7 @@ const ACCESS: Record<UserRole, { app: boolean }> = {
   admin: { app: true },
   salesperson: { app: false },
   delivery: { app: false },
+  owner: { app: false },
 };
 export const canUseApp = (role: UserRole) => ACCESS[role].app;
 
@@ -46,6 +47,9 @@ export const isRep = (role: UserRole) => role === "salesperson";
 
 /** Delivery men get their own small app under /delivery. */
 export const isDriver = (role: UserRole) => role === "delivery";
+
+/** The business owner: read-only screens under /owner, one per business. */
+export const isOwner = (role: UserRole) => role === "owner";
 
 /** For pages/layouts: redirect to the login page when nobody is signed in. */
 export async function requireUser(): Promise<SessionUser> {
@@ -65,6 +69,13 @@ export async function requireRep(): Promise<SessionUser> {
 export async function requireAdmin(): Promise<SessionUser> {
   const user = await requireUser();
   if (user.role !== "admin") redirect("/");
+  return user;
+}
+
+/** For /owner pages: the signed-in owner, else back to the right place. */
+export async function requireOwner(): Promise<SessionUser> {
+  const user = await requireUser();
+  if (!isOwner(user.role)) redirect("/");
   return user;
 }
 

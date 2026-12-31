@@ -448,6 +448,37 @@ describe("Team page: a person and their login together", () => {
   });
 });
 
+describe("owner role", () => {
+  it("stands alone, is limited to one per business, and can't change anything", async () => {
+    expect(normRoles(["salesperson", "owner"])).toEqual(["owner"]);
+    expect(normRoles(["owner", "admin"])).toEqual(["admin"]);
+
+    const d = await newTenant("D");
+    const admin = await asSession((await makeUser(d.id, { name: "Boss" })).id);
+    const first = await savePerson(admin, { name: "Haji Sahib", phone: "", roles: ["owner"], canSignIn: true, email: "owner@example.com" });
+    expect(first.userId).toBeTruthy();
+    await expect(savePerson(admin, { name: "Second", phone: "", roles: ["owner"], canSignIn: true, email: "owner2@example.com" })).rejects.toThrow(/only one owner/);
+
+    // A disabled owner frees the seat; bringing them back while another owner exists is refused.
+    await setActive(admin, first.userId!, false);
+    const second = await savePerson(admin, { name: "Second", phone: "", roles: ["owner"], canSignIn: true, email: "owner2@example.com" });
+    await expect(setActive(admin, first.userId!, true)).rejects.toThrow(/only one owner/);
+    // The database enforces it too.
+    await expect(authDb.update(users).set({ status: "active" }).where(eq(users.id, first.userId!))).rejects.toThrow();
+
+    // Another business has its own owner.
+    const e = await newTenant("E");
+    const adminE = await asSession((await makeUser(e.id, { name: "Boss E" })).id);
+    await savePerson(adminE, { name: "Owner E", phone: "", roles: ["owner"], canSignIn: true, email: "owner-e@example.com" });
+
+    await authDb.update(users).set({ status: "active", passwordHash: await hashPassword(PW) }).where(eq(users.id, second.userId!));
+    jar.token = await tokenFor(second.userId!);
+    expect(await saveMasterAction("items", { code: "X", name: "X" })).toEqual({ ok: false, error: "You are not allowed to do that" });
+    await expect(authorize("admin")).rejects.toMatchObject({ status: 403 });
+    expect((await authorize("owner")).role).toBe("owner");
+  });
+});
+
 describe("authorization of server actions", () => {
   it("signed-out callers are refused", async () => {
     jar.token = undefined;

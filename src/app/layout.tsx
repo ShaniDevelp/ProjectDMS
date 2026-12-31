@@ -14,8 +14,8 @@ import { RoleShell } from "@/components/RoleShell";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { mayUseApp, subscriptionOf } from "@/lib/billing";
-import { DELIVERY_HOME, deliveryMayVisit, isPublicPath, REP_HOME, repMayVisit } from "@/lib/roles";
-import { canUseApp, getCurrentUser, isDriver, isRep } from "@/server/auth/dal";
+import { DELIVERY_HOME, deliveryMayVisit, isPublicPath, OWNER_HOME, ownerMayVisit, REP_HOME, repMayVisit } from "@/lib/roles";
+import { canUseApp, getCurrentUser, isDriver, isOwner, isRep } from "@/server/auth/dal";
 import { isSuperAdmin } from "@/server/auth/super";
 import "./globals.css";
 
@@ -109,6 +109,28 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           <Suspense fallback={null}>
             <Flash />
           </Suspense>
+          {children}
+        </RoleShell>
+      </Html>
+    );
+  }
+
+  // The owner sees the whole business, read-only, on their own screens.
+  if (isOwner(user.role)) {
+    if (!ownerMayVisit(target.split("?")[0])) redirect(OWNER_HOME);
+    return (
+      <Html>
+        <RoleShell
+          user={{ name: user.name, email: user.email, role: user.role, roles: user.roles }}
+          business={user.distributorName}
+          home={OWNER_HOME}
+          wide
+          tabs={[
+            { href: "/owner", label: "Overview", exact: true, icon: "chart" },
+            { href: "/owner/team", label: "Team", icon: "team" },
+            { href: "/owner/products", label: "Products & shops", icon: "stock" },
+          ]}
+        >
           {children}
         </RoleShell>
       </Html>

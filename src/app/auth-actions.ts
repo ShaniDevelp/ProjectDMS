@@ -48,7 +48,7 @@ export async function loginAction(input: unknown): Promise<LoginResult> {
 /** Switch this session to another of the user's roles. */
 export async function switchRoleAction(role: string): Promise<LoginResult> {
   try {
-    const me = await authorize("admin", "salesperson", "delivery");
+    const me = await authorize("admin", "salesperson", "delivery", "owner");
     if (!(me.roles as string[]).includes(role)) return { ok: false, error: "You don't have that role" };
     await setSessionRole(me.sessionId, role as Role);
     return { ok: true, home: roleHome(role as Role) };
@@ -83,7 +83,7 @@ export async function checkLinkAction(token: string) {
 
 export async function changePasswordAction(current: string, next: string): Promise<AuthResult> {
   try {
-    const me = await authorize("admin", "salesperson", "delivery");
+    const me = await authorize("admin", "salesperson", "delivery", "owner");
     await changePassword(me.id, String(current), String(next), me.sessionId);
     return { ok: true };
   } catch (e) {

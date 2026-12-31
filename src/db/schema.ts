@@ -73,7 +73,7 @@ export const subscriptionPayments = pgTable(
   (t) => [index("subscription_payments_distributor_idx").on(t.distributorId)],
 );
 
-export const USER_ROLES = ["admin", "salesperson", "delivery"] as const;
+export const USER_ROLES = ["admin", "salesperson", "delivery", "owner"] as const;
 export type UserRole = (typeof USER_ROLES)[number];
 
 export const users = pgTable(
@@ -104,6 +104,8 @@ export const users = pgTable(
     uniqueIndex("users_email_uq").on(t.email),
     uniqueIndex("users_phone_uq").on(t.phone),
     index("users_distributor_idx").on(t.distributorId),
+    /** A business has at most one owner login (disabled ones don't count). */
+    uniqueIndex("users_one_owner_uq").on(t.distributorId).where(sql`role = 'owner' AND status <> 'disabled'`),
     check("users_login_ck", sql`${t.email} IS NOT NULL OR ${t.phone} IS NOT NULL`),
   ],
 );

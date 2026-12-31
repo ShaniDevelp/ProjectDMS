@@ -57,7 +57,7 @@ export async function listTeam(actor: SessionUser): Promise<TeamMember[]> {
   }));
 }
 
-const ROLE_WORD: Record<UserRole, string> = { admin: "an administrator", salesperson: "a salesperson", delivery: "a delivery rider" };
+const ROLE_WORD: Record<UserRole, string> = { admin: "an administrator", salesperson: "a salesperson", delivery: "a delivery rider", owner: "the owner" };
 
 /**
  * Every login belongs to one employee (Setup → Employees) who has that role, and an employee has at most one login.
@@ -99,6 +99,16 @@ async function otherActiveAdmins(actor: SessionUser, exceptUserId: number) {
   return r.n;
 }
 
+/** A business has one owner login. Throws when someone else already holds it (disabled logins don't count). */
+async function assertNoOtherOwner(actor: SessionUser, exceptUserId?: number) {
+  const [o] = await authDb
+    .select({ name: users.name })
+    .from(users)
+    .where(and(eq(users.distributorId, actor.distributorId), eq(users.role, "owner"), ne(users.status, "disabled"), exceptUserId ? ne(users.id, exceptUserId) : undefined))
+    .limit(1);
+  if (o) throw new DomainError(`${o.name} is already the owner. A business can have only one owner.`);
+}
+
 /** Email and/or phone: what the person signs in with. At least one; blanks mean "none". */
 const loginIds = {
   email: z.preprocess((v) => (typeof v === "string" && v.trim() === "" ? undefined : v), emailSchema.optional()),
@@ -119,6 +129,7 @@ const NEED_ONE_MSG = "Enter an email or a phone number";
 function takenError(e: unknown): never {
   const c = (e as { cause?: { code?: string; constraint?: string } })?.cause ?? (e as { code?: string; constraint?: string });
   if (c?.code === "23505") {
+    if (c.constraint === "users_one_owner_uq") throw new DomainError("A business can have only one owner.");
     throw new DomainError(c.constraint === "users_phone_uq" ? "A login with this phone number already exists" : "A login with this email already exists");
   }
   throw e;
@@ -147,6 +158,7 @@ export async function assertLoginRoom(actor: SessionUser) {
 export async function inviteUser(actor: SessionUser, input: unknown) {
   const v = inviteInput.parse(input);
   await assertLoginRoom(actor);
+  if (v.role === "owner") await assertNoOtherOwner(actor);
   const emp = await checkEmployee(actor, v.salespersonId, v.role);
   let user;
   try {
@@ -195,6 +207,7 @@ export async function updateUser(actor: SessionUser, userId: number, input: unkn
     throw new DomainError("Keep at least one active admin");
   }
   if (u.id === actor.id && v.role !== "admin") throw new DomainError("You can't remove your own admin role");
+  if (v.role === "owner" && u.status !== "disabled") await assertNoOtherOwner(actor, u.id);
   // Keeping the same employee while changing the role moves that employee to the new role too.
   const emp = await checkEmployee(actor, v.salespersonId, v.role, { exceptUserId: u.id, syncRole: v.salespersonId === u.salespersonId });
   await authDb
@@ -218,6 +231,7 @@ export async function setActive(actor: SessionUser, userId: number, active: bool
     await destroyUserSessions(u.id);
   } else {
     if (u.status === "disabled") await assertLoginRoom(actor);
+    if (u.status === "disabled" && u.role === "owner") await assertNoOtherOwner(actor, u.id);
     await authDb.update(users).set({ status: u.passwordHash ? "active" : "invited", failedLogins: 0, lockedUntil: null }).where(eq(users.id, u.id));
   }
 }
@@ -348,6 +362,7 @@ export async function savePerson(actor: SessionUser, input: unknown) {
 
   // A new login, or a disabled one coming back, needs a free seat on the plan.
   if (signIn && (!existing || existing.status === "disabled")) await assertLoginRoom(actor);
+  if (signIn && roles.includes("owner")) await assertNoOtherOwner(actor, existing?.id);
 
   // Login ids: the email and/or the person's phone. When signing in, at least one; checked for duplicates first.
   const ids = { email: v.email ?? null, phone: normalizePhone(v.phone) };

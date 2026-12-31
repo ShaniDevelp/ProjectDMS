@@ -6,7 +6,7 @@ import { switchRoleAction } from "@/app/auth-actions";
 import { ROLE_LABEL, type Role } from "@/lib/roles";
 import { toast } from "@/lib/toast";
 
-const SHORT: Record<Role, string> = { admin: "Admin", salesperson: "Sales", delivery: "Delivery" };
+const SHORT: Record<Role, string> = { admin: "Admin", salesperson: "Sales", delivery: "Delivery", owner: "Owner" };
 
 /** For a login with more than one role: one tap moves to the other role's screens. */
 export function SwitchRole({ role, roles }: { role: Role; roles: Role[] }) {

@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "users_one_owner_uq" ON "users" USING btree ("distributor_id") WHERE role = 'owner' AND status <> 'disabled';

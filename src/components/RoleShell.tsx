@@ -1,6 +1,6 @@
 "use client";
 
-import { HouseIcon, ListIcon, PlusIcon, StoreIcon, TruckIcon, type LucideIcon } from "lucide-react";
+import { BoxesIcon, ChartNoAxesCombinedIcon, HouseIcon, ListIcon, PlusIcon, StoreIcon, TruckIcon, UsersIcon, type LucideIcon } from "lucide-react";
 import Link from "next/link";
 import { LinkPending } from "./LinkPending";
 import { usePathname } from "next/navigation";
@@ -12,10 +12,18 @@ import { SwitchRole } from "./SwitchRole";
 import { UserMenu } from "./UserMenu";
 import { BayyanMark } from "@/components/BayyanLogo";
 
-export type ShellTab = { href: string; label: string; exact?: boolean; icon?: "home" | "list" | "shop" | "truck" };
+export type ShellTab = { href: string; label: string; exact?: boolean; icon?: "home" | "list" | "shop" | "truck" | "chart" | "team" | "stock" };
 export type ShellAction = { href: string; label: string };
 
-const ICONS: Record<NonNullable<ShellTab["icon"]>, LucideIcon> = { home: HouseIcon, list: ListIcon, shop: StoreIcon, truck: TruckIcon };
+const ICONS: Record<NonNullable<ShellTab["icon"]>, LucideIcon> = {
+  home: HouseIcon,
+  list: ListIcon,
+  shop: StoreIcon,
+  truck: TruckIcon,
+  chart: ChartNoAxesCombinedIcon,
+  team: UsersIcon,
+  stock: BoxesIcon,
+};
 
 /**
  * Shell for salespeople and delivery men. Phone: a slim top bar (logo, bell, account) and a bottom tab bar with the
@@ -27,6 +35,7 @@ export function RoleShell({
   home,
   tabs,
   action,
+  wide,
   children,
 }: {
   user: { name: string; email: string; role: Role; roles?: Role[] };
@@ -34,6 +43,8 @@ export function RoleShell({
   home: string;
   tabs: ShellTab[];
   action?: ShellAction;
+  /** Wider page for dashboards. */
+  wide?: boolean;
   children: ReactNode;
 }) {
   const path = usePathname();
@@ -74,7 +85,7 @@ export function RoleShell({
   return (
     <div className="min-w-0 flex-1">
       <header className="no-print sticky top-0 z-30 border-b bg-background/85 backdrop-blur-md supports-[backdrop-filter]:bg-background/70">
-        <div className="mx-auto flex h-14 max-w-6xl items-center gap-3 px-4 md:px-8">
+        <div className={cn("mx-auto flex h-14 items-center", wide ? "max-w-7xl" : "max-w-6xl", " gap-3 px-4 md:px-8")}>
           <Link href={home} className="flex min-w-0 items-center gap-2.5 rounded-lg outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50" aria-label="Home">
             <BayyanMark size={32} className="shrink-0" />
             <span className="truncate text-sm font-semibold tracking-tight text-foreground">{business}</span>
@@ -108,7 +119,7 @@ export function RoleShell({
           </div>
         </div>
       </header>
-      <main className={cn("mx-auto max-w-6xl px-4 pt-5 md:px-8", bottomNav ? "pb-28 md:pb-10" : "pb-24 md:pb-10")}>{children}</main>
+      <main className={cn("mx-auto px-4 pt-5 md:px-8", wide ? "max-w-7xl" : "max-w-6xl", bottomNav ? "pb-28 md:pb-10" : "pb-24 md:pb-10")}>{children}</main>
       {bottomNav && (
         <nav
           aria-label="Sections"

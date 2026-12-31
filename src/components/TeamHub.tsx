@@ -65,11 +65,12 @@ type Area = { id: number; name: string; parent_id: number | null };
 type ShareableLink = { url: string; kind: "invite" | "reset"; name: string; expiresAt: string; phone: string | null };
 type Ok = Extract<TeamResult, { ok: true }>;
 
-const ROLES: Role[] = ["admin", "salesperson", "delivery"];
-const ROLE_TONE = { admin: "blue", salesperson: "green", delivery: "amber" } as const;
+const ROLES: Role[] = ["admin", "owner", "salesperson", "delivery"];
+const ROLE_TONE = { admin: "blue", owner: "red", salesperson: "green", delivery: "amber" } as const;
 const FILTERS = [
   { key: "all", label: "All" },
   { key: "admin", label: "Administrators" },
+  { key: "owner", label: "Owner" },
   { key: "salesperson", label: "Salespeople" },
   { key: "delivery", label: "Riders" },
   { key: "nologin", label: "No login" },
@@ -146,6 +147,7 @@ export function TeamHub({ meId, people, areas }: { meId: number; people: Person[
     return {
       all: people.length,
       admin: active.filter((p) => p.roles.includes("admin")).length,
+      owner: active.filter((p) => p.roles.includes("owner")).length,
       salesperson: active.filter(isRep).length,
       delivery: active.filter((p) => p.roles.includes("delivery")).length,
       nologin: active.filter((p) => !p.login).length,
@@ -427,6 +429,7 @@ export function TeamHub({ meId, people, areas }: { meId: number; people: Person[
         state={form}
         areas={areas}
         meId={meId}
+        ownerKey={people.find((p) => p.roles.includes("owner") && p.login && p.login.status !== "disabled")?.key ?? null}
         onClose={() => setForm(null)}
         onSaved={(r, name) => {
           setForm(null);
@@ -471,12 +474,15 @@ function PersonForm({
   state,
   areas,
   meId,
+  ownerKey,
   onClose,
   onSaved,
 }: {
   state: { edit?: Person; giveLogin?: boolean } | null;
   areas: Area[];
   meId: number;
+  /** The person who already holds the one owner login, if any. */
+  ownerKey: string | null;
   onClose: () => void;
   onSaved: (r: Ok, name: string) => void;
 }) {
@@ -494,10 +500,11 @@ function PersonForm({
 
   const toggleRole = (r: Role) => {
     if (isSelf && r === "admin") return;
+    if (r === "owner" && ownerKey && ownerKey !== edit?.key) return;
     setRoles((cur) => {
       if (cur.includes(r)) return cur.filter((x) => x !== r);
-      // An administrator has full access, so it stands alone; salesperson and rider can be combined.
-      return r === "admin" ? ["admin"] : [...cur.filter((x) => x !== "admin"), r];
+      // Administrator and owner each stand alone; salesperson and rider can be combined.
+      return r === "admin" || r === "owner" ? [r] : [...cur.filter((x) => x !== "admin" && x !== "owner"), r];
     });
   };
 
@@ -555,10 +562,10 @@ function PersonForm({
             {step(2)}
             Role
           </legend>
-          <div role="group" aria-label="Role" className="grid gap-2 sm:grid-cols-3">
+          <div role="group" aria-label="Role" className="grid grid-cols-2 gap-2">
             {ROLES.map((r) => {
               const on = roles.includes(r);
-              const locked = isSelf && r === "admin";
+              const locked = (isSelf && r === "admin") || (r === "owner" && !!ownerKey && ownerKey !== edit?.key);
               return (
                 <button
                   key={r}
@@ -568,13 +575,14 @@ function PersonForm({
                   onClick={() => toggleRole(r)}
                   className={cn(
                     "flex items-center gap-2 rounded-xl border px-3 py-2.5 text-left text-sm font-semibold transition-all duration-150 disabled:cursor-not-allowed",
+                    !on && "disabled:opacity-50",
                     on ? "border-sky-500 bg-sky-50 text-sky-800 ring-2 ring-sky-500/20" : "bg-card text-foreground hover:border-sky-300 hover:bg-muted/40",
                   )}
                 >
                   <span className={cn("flex size-4 shrink-0 items-center justify-center rounded-full border", on ? "border-sky-600 bg-sky-600 text-white" : "border-input")}>
                     {on && <CheckIcon className="size-3" aria-hidden />}
                   </span>
-                  {ROLE_LABEL[r]}
+                  <span className="min-w-0 truncate">{ROLE_LABEL[r]}</span>
                 </button>
               );
             })}

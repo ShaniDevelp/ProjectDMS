@@ -156,6 +156,7 @@ export async function saveSalesperson(input: unknown, id?: number, opts: { team?
       const [login] = await tx.select({ id: users.id, role: users.role }).from(users).where(eq(users.salespersonId, id)).limit(1);
       if (login) {
         if (!opts.team && (login.role === "admin") !== roles.includes("admin")) throw new DomainError("This person has a login, so the administrator role is changed on the Team page.");
+        if (!opts.team && (login.role === "owner") !== roles.includes("owner")) throw new DomainError("This person has a login, so the owner role is changed on the Team page.");
         const main = roles.includes(login.role) ? login.role : roles[0];
         await tx.update(users).set({ role: main, roles }).where(eq(users.id, login.id));
       }

@@ -709,6 +709,11 @@ export function DocForm({
   const colOrder = layoutKind
     ? ["#", ...resolved.filter((c) => c.show && (!c.field || !rep)).map((c) => c.key), "remove"]
     : ["#", "item", "dir", "ctn", "pcs", "rate", "batch", "condition", "qty", "amount", "remove"];
+  /**
+   * Sales price sits in one column: Net Rate by default (T.P shows 0); once a line has bonus it moves to T.P
+   * (Net Rate shows 0). Only when both columns are on screen; otherwise T.P stays the price box.
+   */
+  const swapPrice = isSale && colOrder.includes("rate") && colOrder.includes("net_rate");
   const H = (key: string, node: ReactNode, cls?: string) => (renamed.has(key) ? <th className={cls}>{renamed.get(key)}</th> : node);
   const heads: Record<string, ReactNode> = {
     "#": <th className="w-8">#</th>,
@@ -1284,6 +1289,9 @@ export function DocForm({
                           </td>
                     ) : null,
                     rate: (showRate || kind === "stock_adjustment") && (
+                      swapPrice && !(Number(l.bonus) > 0) ? (
+                        <td className="num whitespace-nowrap pt-3.5 tabular-nums text-muted-foreground">{it ? fmtMoney(0) : "—"}</td>
+                      ) : (
                         <td>
                           <input
                             className="input min-w-24 text-right tabular-nums"
@@ -1297,8 +1305,18 @@ export function DocForm({
                             <div className="mt-1 text-right text-xs text-muted-foreground">{fmtMoney(Number(l.rate) * it.pcs_per_carton)}/ctn</div>
                           )}
                         </td>
+                      )
                       ),
-                    net_rate: isSale && p ? <td className="num whitespace-nowrap pt-3.5 tabular-nums">{it ? fmtMoney(Number(l.bonus) > 0 ? 0 : p.netRate) : <span className="text-muted-foreground/50">—</span>}</td> : null,
+                    net_rate:
+                      isSale && p ? (
+                        swapPrice && !(Number(l.bonus) > 0) ? (
+                          <td>
+                            <NetRateInput rate={l.rate} disc={discOf(l)} disabled={!it} onRate={(rate) => patch(l.key, { rate })} />
+                          </td>
+                        ) : (
+                          <td className="num whitespace-nowrap pt-3.5 tabular-nums">{it ? fmtMoney(Number(l.bonus) > 0 ? 0 : p.netRate) : <span className="text-muted-foreground/50">—</span>}</td>
+                        )
+                      ) : null,
                     tax: isSale && p ? (
                           <td>
                             <input
@@ -1575,6 +1593,33 @@ function Fld({ label, children }: { label: string; children: ReactNode }) {
 const SECTION = "rounded-xl border bg-card text-card-foreground shadow-xs";
 
 const isOtherSupplier = (name: string) => name.trim().toLowerCase() === "other";
+
+/**
+ * The sales price typed as Net Rate (price after discount). Stored as the line's T.P, so with a discount the T.P is
+ * worked back from it. Keeps its own text while focused so typing "10." or "0.5" isn't rewritten mid-way.
+ */
+function NetRateInput({ rate, disc, disabled, onRate }: { rate: string; disc: number; disabled?: boolean; onRate: (rate: string) => void }) {
+  const factor = 1 - disc / 100;
+  const shown = rate === "" ? "" : disc ? String(Math.round(Number(rate) * factor * 100) / 100) : rate;
+  const [draft, setDraft] = useState<string | null>(null);
+  return (
+    <input
+      className="input min-w-24 text-right tabular-nums"
+      inputMode="decimal"
+      placeholder="0"
+      aria-label="Net rate"
+      disabled={disabled}
+      value={draft ?? shown}
+      onFocus={() => setDraft(shown)}
+      onBlur={() => setDraft(null)}
+      onChange={(e) => {
+        const v = e.target.value;
+        setDraft(v);
+        onRate(v === "" || !disc || factor <= 0 ? v : String(Math.round((Number(v) / factor) * 10000) / 10000));
+      }}
+    />
+  );
+}
 
 function SectionHead({ title, hint, action }: { title: string; hint?: string; action?: ReactNode }) {
   return (

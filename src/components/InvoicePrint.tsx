@@ -156,14 +156,16 @@ export function InvoicePrint({ d, preview = false }: { d: InvoicePrintData; /** 
         </div>
       )}
 
-      {/* Business header */}
-      <div className="text-center">
-        {b.printName && <div className="text-xl font-bold uppercase tracking-wide">{b.name}</div>}
-        {b.address && <div className="font-semibold">{b.address}</div>}
-        {b.phone && <div className="font-semibold">Phone# {b.phone}</div>}
-        {b.licenseNo && <div className="font-semibold">Licence No: {b.licenseNo}</div>}
-        {b.ntn && <div className="font-semibold">NTN No: {b.ntn}</div>}
-      </div>
+      {/* Business header: left off entirely (e.g. pre-printed letterhead) when the business turns it off */}
+      {b.printName && (
+        <div className="text-center">
+          <div className="text-xl font-bold uppercase tracking-wide">{b.name}</div>
+          {b.address && <div className="font-semibold">{b.address}</div>}
+          {b.phone && <div className="font-semibold">Phone# {b.phone}</div>}
+          {b.licenseNo && <div className="font-semibold">Licence No: {b.licenseNo}</div>}
+          {b.ntn && <div className="font-semibold">NTN No: {b.ntn}</div>}
+        </div>
+      )}
 
       {/* Title band */}
       <div className="mt-2 bg-slate-300 py-1 text-center text-base font-semibold tracking-wide [print-color-adjust:exact]">Sale Invoice</div>

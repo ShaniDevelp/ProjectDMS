@@ -12,7 +12,7 @@ export type BusinessProfile = {
   ntn: string | null;
   /** Printed under the items (warranty, notes). */
   invoiceFooter: string | null;
-  /** Off = the business name is left off printed invoices. */
+  /** Off = the whole business header (name, address, phone, licence, NTN) is left off printed invoices. */
   printName: boolean;
   /** Off = the footer text is left off printed invoices (it stays saved). */
   printFooter: boolean;

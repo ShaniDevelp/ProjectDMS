@@ -44,7 +44,7 @@ export const distributors = pgTable("distributors", {
   ntn: text("ntn"),
   /** Free text printed under the items: warranty (Form 2A), notes, terms. */
   invoiceFooter: text("invoice_footer"),
-  /** Print the business name at the top of invoices. */
+  /** Print the business header (name, address, phone, licence, NTN) at the top of invoices. */
   printName: boolean("print_name").notNull().default(true),
   /** Print `invoiceFooter` under the items. */
   printFooter: boolean("print_footer").notNull().default(true),

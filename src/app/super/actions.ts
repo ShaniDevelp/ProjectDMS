@@ -7,6 +7,8 @@ import { authDb } from "@/db";
 import { distributors, subscriptionPayments } from "@/db/schema";
 import { getCurrentUser } from "@/server/auth/dal";
 import { isSuperAdmin } from "@/server/auth/super";
+import { adminLink } from "@/server/auth/team";
+import { DomainError } from "@/server/util";
 
 const Input = z.object({ id: z.number().int().positive(), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Pick a date") });
 
@@ -56,6 +58,26 @@ export async function recordPaymentAction(input: unknown): Promise<{ ok: true } 
   if (!row) return { ok: false, error: "Business not found" };
   revalidatePath("/super");
   return { ok: true };
+}
+
+export type AdminLinkResult =
+  | { ok: true; path: string; kind: "invite" | "reset"; name: string; expiresAt: string; phone: string | null }
+  | { ok: false; error: string };
+
+/** Platform owner only: one-time password link for a business's admin who forgot the password. */
+export async function adminLinkAction(userId: unknown): Promise<AdminLinkResult> {
+  const me = await getCurrentUser();
+  if (!me || !isSuperAdmin(me)) return { ok: false, error: "You are not allowed to do that" };
+  const id = z.number().int().positive().safeParse(userId);
+  if (!id.success) return { ok: false, error: "Admin not found" };
+  try {
+    const r = await adminLink(me.id, id.data);
+    return { ok: true, path: `/accept/${r.token}`, kind: r.kind, name: r.user.name, expiresAt: r.expiresAt.toISOString(), phone: r.user.phone };
+  } catch (e) {
+    if (e instanceof DomainError) return { ok: false, error: e.message };
+    console.error(e);
+    return { ok: false, error: "Something went wrong. Check the server log." };
+  }
 }
 
 /** Platform owner only: switch a business on or off (off = nobody of it can sign in). */

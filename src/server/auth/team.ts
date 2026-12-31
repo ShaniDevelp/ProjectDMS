@@ -190,6 +190,50 @@ export async function newLink(actor: SessionUser, userId: number) {
   return { user: u, kind: (u.passwordHash ? "reset" : "invite") as "invite" | "reset", ...link };
 }
 
+type PersonRef = { employeeId?: number | null; userId?: number | null };
+
+async function personTarget(actor: SessionUser, input: PersonRef) {
+  const employeeId = input.employeeId ?? null;
+  const userId = input.userId ?? null;
+  if (!employeeId && !userId) throw new DomainError("Person not found");
+  if (userId === actor.id) throw new DomainError("You cannot delete yourself");
+  const u = userId ? await targetOf(actor, userId) : null;
+  return { employeeId, u };
+}
+
+/** What deleting this person would also delete (counts for the warning). Changes nothing. */
+export async function deletePersonPreview(actor: SessionUser, input: PersonRef) {
+  const { employeeId, u } = await personTarget(actor, input);
+  const { personRecords } = await import("../person-delete");
+  const r = await runAsTenant(actor.distributorId, () => db.transaction((tx) => personRecords(tx, employeeId, u?.id ?? null)));
+  return { orders: r.orders.length, invoices: r.invoices.length, returns: r.returns.length, receipts: r.receipts.length, deliveries: r.deliveries.length, shops: r.shops };
+}
+
+/**
+ * Remove a person for good: their login, their employee record and every record tied to them (orders, bills,
+ * returns, receipts, deliveries). Documents are cancelled first, so stock and shop balances move back as a cancel
+ * would, then deleted. All or nothing for the business records; the login goes last.
+ */
+export async function deletePerson(actor: SessionUser, input: PersonRef) {
+  const { employeeId, u } = await personTarget(actor, input);
+  const { wipePerson } = await import("../person-delete");
+  await runAsTenant(actor.distributorId, () => db.transaction((tx) => wipePerson(tx, employeeId, u?.id ?? null)));
+  if (u) await authDb.delete(users).where(and(eq(users.id, u.id), eq(users.distributorId, actor.distributorId)));
+}
+
+/**
+ * Platform owner only (checked by the caller): a reset link for an admin of any business, for when
+ * the business's own admins are locked out. Invite link instead if that admin never set a password.
+ */
+export async function adminLink(createdBy: number, userId: number) {
+  const [u] = await authDb.select().from(users).where(eq(users.id, userId));
+  if (!u || !(u.role === "admin" || u.roles.includes("admin"))) throw new DomainError("Admin not found");
+  if (u.status === "disabled") throw new DomainError("This login is switched off");
+  const kind: "invite" | "reset" = u.passwordHash ? "reset" : "invite";
+  const link = await issueToken(u.id, kind, createdBy);
+  return { user: u, kind, ...link };
+}
+
 /** Email/phone are optional here: leave both out to keep the current ones. */
 export const updateInput = z.object({
   role: z.enum(USER_ROLES, { error: "Pick a role" }),

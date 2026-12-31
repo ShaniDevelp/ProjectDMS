@@ -317,7 +317,11 @@ export async function submitSalesOrder(id: number) {
 }
 
 export async function cancelSalesOrder(id: number) {
-  return db.transaction(async (tx) => {
+  return db.transaction((tx) => cancelSalesOrderTx(tx, id));
+}
+
+export async function cancelSalesOrderTx(tx: Tx, id: number) {
+  {
     const so = await lockSo(tx, id);
     assert(so.status === "submitted", `${so.no} is ${so.status}`);
     const [{ n }] = await tx
@@ -326,7 +330,7 @@ export async function cancelSalesOrder(id: number) {
       .where(and(eq(salesInvoices.soId, id), eq(salesInvoices.status, "submitted")));
     assert(n === 0, `${so.no} has invoices. Cancel them first, or close the order.`);
     await tx.update(salesOrders).set({ status: "cancelled", cancelledAt: new Date() }).where(eq(salesOrders.id, id));
-  });
+  }
 }
 
 export async function setSalesOrderClosed(id: number, closed: boolean) {
@@ -549,7 +553,11 @@ export async function submitSalesInvoice(id: number) {
 }
 
 export async function cancelSalesInvoice(id: number) {
-  return db.transaction(async (tx) => {
+  return db.transaction((tx) => cancelSalesInvoiceTx(tx, id));
+}
+
+export async function cancelSalesInvoiceTx(tx: Tx, id: number) {
+  {
     const inv = await lockInvoice(tx, id);
     assert(inv.status === "submitted", `${inv.no} is ${inv.status}`);
     const [{ ret }] = await tx
@@ -583,7 +591,7 @@ export async function cancelSalesInvoice(id: number) {
       tx,
       lines.map((l) => l.soLineId).filter((x): x is number => !!x),
     );
-  });
+  }
 }
 
 // ───────────────────────── Sales Return (credit note) ─────────────────────────
@@ -733,7 +741,11 @@ export async function submitSalesReturn(id: number) {
 }
 
 export async function cancelSalesReturn(id: number) {
-  return db.transaction(async (tx) => {
+  return db.transaction((tx) => cancelSalesReturnTx(tx, id));
+}
+
+export async function cancelSalesReturnTx(tx: Tx, id: number) {
+  {
     const [ret] = await tx.select().from(salesReturns).where(eq(salesReturns.id, id)).for("update");
     if (!ret) throw new DomainError(`Return #${id} not found`);
     assert(ret.status === "submitted", `${ret.no} is ${ret.status}`);
@@ -745,7 +757,7 @@ export async function cancelSalesReturn(id: number) {
       tx,
       lines.map((l) => l.invoiceLineId),
     );
-  });
+  }
 }
 
 // ───────────────────────── Receipts (collections) ─────────────────────────
@@ -841,7 +853,7 @@ export async function cancelReceipt(id: number) {
   return db.transaction((tx) => cancelReceiptTx(tx, id));
 }
 
-async function cancelReceiptTx(tx: Tx, id: number) {
+export async function cancelReceiptTx(tx: Tx, id: number) {
   const [rc] = await tx.select().from(receipts).where(eq(receipts.id, id)).for("update");
   if (!rc) throw new DomainError(`Receipt #${id} not found`);
   assert(rc.status === "submitted", `${rc.no} is ${rc.status}`);

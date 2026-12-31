@@ -1,4 +1,3 @@
-import { BayyanMark } from "@/components/BayyanLogo";
 import { calcLine, fmtValue, type ChargeSnap, type CustomValues, type DocField } from "@/lib/doc-fields";
 import type { BusinessProfile } from "@/server/business";
 
@@ -159,7 +158,7 @@ export function InvoicePrint({ d, preview = false }: { d: InvoicePrintData; /** 
 
       {/* Business header */}
       <div className="text-center">
-        <div className="text-xl font-bold uppercase tracking-wide">{b.name}</div>
+        {b.printName && <div className="text-xl font-bold uppercase tracking-wide">{b.name}</div>}
         {b.address && <div className="font-semibold">{b.address}</div>}
         {b.phone && <div className="font-semibold">Phone# {b.phone}</div>}
         {b.licenseNo && <div className="font-semibold">Licence No: {b.licenseNo}</div>}
@@ -302,7 +301,7 @@ export function InvoicePrint({ d, preview = false }: { d: InvoicePrintData; /** 
       </div>
 
       {/* Footer text (warranty / notes), set under "Edit header & footer" */}
-      {b.invoiceFooter && (
+      {b.printFooter && b.invoiceFooter && (
         <div className="mt-4 space-y-0.5 text-[9.5px] leading-snug [break-inside:avoid]">
           {b.invoiceFooter.split(/\r?\n/).map((line, i) =>
             line.trim() ? (
@@ -319,18 +318,7 @@ export function InvoicePrint({ d, preview = false }: { d: InvoicePrintData; /** 
       {/* Signature & stamp */}
       <div className="mt-10 grid grid-cols-2 gap-16 [break-inside:avoid]">
         <div className="border-t border-slate-400 pt-1 text-center text-slate-500">Received by (name &amp; signature)</div>
-        <div className="border-t border-slate-400 pt-1 text-center text-slate-500">For {b.name} (signature &amp; stamp)</div>
-      </div>
-
-      {/* Footer (pinned to the bottom of the page) */}
-      <div className="h-8" />
-      <div className="mt-auto flex items-center justify-between border-t border-slate-200 pt-2 text-[9px] text-slate-500 [break-inside:avoid]">
-        <span>Goods once sold will be taken back only as per company policy.</span>
-        <span className="flex items-center gap-1.5">
-          Powered by
-          <BayyanMark size={14} />
-          <b className="text-slate-700">Bayyan</b>
-        </span>
+        <div className="border-t border-slate-400 pt-1 text-center text-slate-500">{b.printName ? <>For {b.name} (signature &amp; stamp)</> : <>Signature &amp; stamp</>}</div>
       </div>
     </div>
   );

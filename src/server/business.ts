@@ -12,6 +12,10 @@ export type BusinessProfile = {
   ntn: string | null;
   /** Printed under the items (warranty, notes). */
   invoiceFooter: string | null;
+  /** Off = the business name is left off printed invoices. */
+  printName: boolean;
+  /** Off = the footer text is left off printed invoices (it stays saved). */
+  printFooter: boolean;
 };
 
 const opt = z
@@ -35,14 +39,16 @@ export const businessInput = z.object({
     .optional()
     .nullable()
     .transform((v) => v || null),
+  printName: z.boolean().default(true),
+  printFooter: z.boolean().default(true),
 });
 
 export async function getBusiness(distributorId: number): Promise<BusinessProfile> {
   const [d] = await authDb
-    .select({ name: distributors.name, address: distributors.address, phone: distributors.phone, licenseNo: distributors.licenseNo, ntn: distributors.ntn, invoiceFooter: distributors.invoiceFooter })
+    .select({ name: distributors.name, address: distributors.address, phone: distributors.phone, licenseNo: distributors.licenseNo, ntn: distributors.ntn, invoiceFooter: distributors.invoiceFooter, printName: distributors.printName, printFooter: distributors.printFooter })
     .from(distributors)
     .where(eq(distributors.id, distributorId));
-  return d ?? { name: "", address: null, phone: null, licenseNo: null, ntn: null, invoiceFooter: null };
+  return d ?? { name: "", address: null, phone: null, licenseNo: null, ntn: null, invoiceFooter: null, printName: true, printFooter: true };
 }
 
 /** Only ever the signed-in admin's own business (the caller passes their distributorId). */

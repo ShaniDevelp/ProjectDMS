@@ -3,7 +3,7 @@
 import { ZodError } from "zod";
 import { authorize, AuthError } from "@/server/auth/dal";
 import { logActivity } from "@/server/activity";
-import { inviteUser, newLink, revokeInvite, savePerson, setActive, updateUser } from "@/server/auth/team";
+import { deletePerson, deletePersonPreview, inviteUser, newLink, revokeInvite, savePerson, setActive, updateUser } from "@/server/auth/team";
 import { DomainError } from "@/server/util";
 
 export type TeamResult =
@@ -77,5 +77,29 @@ export async function savePersonAction(input: unknown): Promise<TeamResult> {
       : { ok: true };
   } catch (e) {
     return fail(e);
+  }
+}
+
+/** Delete a person and their login together (refused once they are in documents or deliveries). */
+export async function deletePersonAction(employeeId: number | null, userId: number | null, name: string): Promise<TeamResult> {
+  try {
+    await deletePerson(await authorize("admin"), { employeeId: employeeId ? Number(employeeId) : null, userId: userId ? Number(userId) : null });
+    await logActivity({ action: "deleted", entityKind: "salespersons", entityId: employeeId ?? userId ?? 0, ref: String(name).slice(0, 120) });
+    return { ok: true };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+export type DeletePreview = { ok: true; orders: number; invoices: number; returns: number; receipts: number; deliveries: number; shops: number } | { ok: false; error: string };
+
+/** Counts of what a delete would take with it, for the warning. Changes nothing. */
+export async function deletePersonPreviewAction(employeeId: number | null, userId: number | null): Promise<DeletePreview> {
+  try {
+    const r = await deletePersonPreview(await authorize("admin"), { employeeId: employeeId ? Number(employeeId) : null, userId: userId ? Number(userId) : null });
+    return { ok: true, ...r };
+  } catch (e) {
+    const f = fail(e);
+    return f.ok ? { ok: false, error: "Something went wrong" } : f;
   }
 }

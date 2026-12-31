@@ -10,7 +10,7 @@ import { changePassword, consumeToken, login, loginRole, peekToken, signUp } fro
 import { createSession, destroyUserSessions, findSessionUser, setSessionRole } from "@/server/auth/session";
 import { deliveryMen } from "@/server/delivery";
 import { formOptions } from "@/server/queries";
-import { inviteUser, listPeople, listTeam, newLink, revokeInvite, savePerson, setActive, updateUser } from "@/server/auth/team";
+import { adminLink, deletePerson, inviteUser, listPeople, listTeam, newLink, revokeInvite, savePerson, setActive, updateUser } from "@/server/auth/team";
 import { saveItem, saveSalesperson } from "@/server/masters";
 import { normalizePhone } from "@/lib/phone";
 import { normRoles } from "@/lib/roles";
@@ -202,6 +202,21 @@ describe("invite flow", () => {
     expect(await findSessionUser(old)).toBeNull();
     await expect(login({ email: "s@example.com", password: PW }, ctx)).rejects.toThrow();
     await expect(login({ email: "s@example.com", password: "brand new password" }, ctx)).resolves.toBeTruthy();
+  });
+
+  it("platform owner can make a reset link for a locked-out admin of another business, admins only", async () => {
+    const own = await newTenant("Platform");
+    const sup = await makeUser(own.id);
+    const d = await newTenant("D");
+    const admin = await makeUser(d.id, { email: "boss@example.com" });
+    const rep = await makeUser(d.id, { role: "salesperson" });
+    const link = await adminLink(sup.id, admin.id);
+    expect(link.kind).toBe("reset");
+    await consumeToken(link.token, "fresh boss password");
+    await expect(login({ email: "boss@example.com", password: "fresh boss password" }, ctx)).resolves.toBeTruthy();
+    await expect(adminLink(sup.id, rep.id)).rejects.toThrow(/Admin not found/);
+    await authDb.update(users).set({ status: "disabled" }).where(eq(users.id, admin.id));
+    await expect(adminLink(sup.id, admin.id)).rejects.toThrow(/switched off/);
   });
 
   it("changePassword needs the current password and signs out other sessions", async () => {
@@ -431,6 +446,31 @@ describe("Team page: a person and their login together", () => {
     expect(k.login?.status).toBe("disabled");
     await savePerson(admin, { employeeId: add.employeeId, userId: again.userId, name: "Kamran", phone: "0301 2222222", roles: ["salesperson"], canSignIn: true });
     expect((await login({ email: "03012222222", password: "kamran's secret" }, ctx)).id).toBe(again.userId);
+  });
+
+  it("deletes a person with a login and their deliveries, but not yourself", async () => {
+    const d = await newTenant("D");
+    const admin = await asSession((await makeUser(d.id)).id);
+    const rep = await savePerson(admin, { name: "Zain", phone: "", roles: ["salesperson"], canSignIn: true, email: "zain@example.com" });
+    await consumeToken(rep.link!.token, "zain's own secret");
+    const sess = (await createSession(rep.userId!)).token;
+    await deletePerson(admin, { employeeId: rep.employeeId, userId: rep.userId });
+    expect((await listPeople(admin)).some((p) => p.name === "Zain")).toBe(false);
+    expect(await findSessionUser(sess)).toBeNull();
+    await expect(login({ email: "zain@example.com", password: "zain's own secret" }, ctx)).rejects.toThrow();
+
+    await expect(deletePerson(admin, { userId: admin.id })).rejects.toThrow(/yourself/);
+
+    const rider = await savePerson(admin, { name: "Bilal", phone: "0300 7777777", roles: ["delivery"], canSignIn: true, email: "" });
+    await runAsTenant(d.id, async () => {
+      const c = await db.execute<{ id: number }>(sql`INSERT INTO customers (name) VALUES ('Shop') RETURNING id`);
+      const w = await db.execute<{ id: number }>(sql`INSERT INTO warehouses (name) VALUES ('Main') RETURNING id`);
+      await db.execute(sql`INSERT INTO deliveries (kind, customer_id, warehouse_id, assigned_to) VALUES ('order', ${c.rows[0].id}, ${w.rows[0].id}, ${rider.userId})`);
+    });
+    await deletePerson(admin, { employeeId: rider.employeeId, userId: rider.userId });
+    expect((await listPeople(admin)).some((p) => p.name === "Bilal")).toBe(false);
+    const left = await runAsTenant(d.id, () => db.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM deliveries`));
+    expect(left.rows[0].n).toBe(0);
   });
 
   it("keeps the admin rules and refuses a phone that is taken", async () => {

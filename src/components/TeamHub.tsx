@@ -22,8 +22,7 @@ import {
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState, useTransition, type FormEvent } from "react";
-import { deleteMasterAction } from "@/app/actions";
-import { newLinkAction, revokeInviteAction, savePersonAction, setActiveAction, type TeamResult } from "@/app/team-actions";
+import { deletePersonAction, deletePersonPreviewAction, type DeletePreview, newLinkAction, revokeInviteAction, savePersonAction, setActiveAction, type TeamResult } from "@/app/team-actions";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -62,7 +61,7 @@ export type Person = {
   login: { status: LoginStatus; email: string | null; phone: string | null; lastLoginAt: string | null; linkExpiresAt: string | null } | null;
 };
 type Area = { id: number; name: string; parent_id: number | null };
-type ShareableLink = { url: string; kind: "invite" | "reset"; name: string; expiresAt: string; phone: string | null };
+export type ShareableLink = { url: string; kind: "invite" | "reset"; name: string; expiresAt: string; phone: string | null };
 type Ok = Extract<TeamResult, { ok: true }>;
 
 const ROLES: Role[] = ["admin", "owner", "salesperson", "delivery"];
@@ -137,6 +136,12 @@ export function TeamHub({ meId, people, areas }: { meId: number; people: Person[
   const [form, setForm] = useState<{ edit?: Person; giveLogin?: boolean } | null>(null);
   const [link, setLink] = useState<ShareableLink | null>(null);
   const [confirm, setConfirm] = useState<{ p: Person; what: "disable" | "revoke" | "delete" } | null>(null);
+  const [preview, setPreview] = useState<Extract<DeletePreview, { ok: true }> | null>(null);
+  const askDelete = (p: Person) => {
+    setPreview(null);
+    setConfirm({ p, what: "delete" });
+    deletePersonPreviewAction(p.employeeId, p.userId).then((r) => (r.ok ? setPreview(r) : toast.error(r.error)));
+  };
   const [needle, setNeedle] = useState("");
   const [filter, setFilter] = useState<FilterKey>("all");
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -254,7 +259,7 @@ export function TeamHub({ meId, people, areas }: { meId: number; people: Person[
               </DropdownMenuItem>
             </>
           )}
-          {!me && (l?.status === "invited" || l?.status === "active" || (!l && p.employeeId)) && <DropdownMenuSeparator />}
+          {!me && <DropdownMenuSeparator />}
           {l?.status === "invited" && (
             <DropdownMenuItem variant="destructive" onSelect={() => setConfirm({ p, what: "revoke" })}>
               <Trash2Icon />
@@ -267,8 +272,8 @@ export function TeamHub({ meId, people, areas }: { meId: number; people: Person[
               Turn sign-in off
             </DropdownMenuItem>
           )}
-          {!l && p.employeeId && (
-            <DropdownMenuItem variant="destructive" onSelect={() => setConfirm({ p, what: "delete" })}>
+          {!me && (
+            <DropdownMenuItem variant="destructive" onSelect={() => askDelete(p)}>
               <Trash2Icon />
               Delete
             </DropdownMenuItem>
@@ -447,24 +452,58 @@ export function TeamHub({ meId, people, areas }: { meId: number; people: Person[
         open={!!confirm}
         title={confirm?.what === "revoke" ? "Cancel this invite?" : confirm?.what === "delete" ? `Delete ${confirm.p.name}?` : "Turn sign-in off?"}
         confirmLabel={confirm?.what === "revoke" ? "Cancel invite" : confirm?.what === "delete" ? "Delete" : "Turn off"}
-        pending={pending}
+        pending={pending || (confirm?.what === "delete" && !preview)}
         onClose={() => setConfirm(null)}
         onConfirm={() => {
           const c = confirm!;
           setConfirm(null);
           if (c.what === "revoke") run(c.p, () => revokeInviteAction(c.p.userId!), `Invite for ${c.p.name} cancelled`);
-          else if (c.what === "delete") run(c.p, () => deleteMasterAction("salespersons", c.p.employeeId!), `${c.p.name} deleted`);
+          else if (c.what === "delete") run(c.p, () => deletePersonAction(c.p.employeeId, c.p.userId, c.p.name), `${c.p.name} deleted`);
           else run(c.p, () => setActiveAction(c.p.userId!, false), `${c.p.name} signed out and can't sign in`);
         }}
       >
         {confirm?.what === "revoke" ? (
           <>The invite link for <b>{confirm.p.name}</b> stops working.</>
         ) : confirm?.what === "delete" ? (
-          <><b>{confirm.p.name}</b> is removed from the team.</>
+          <DeleteWarning name={confirm.p.name} preview={preview} />
         ) : (
           <><b>{confirm?.p.name}</b> is signed out everywhere and can no longer sign in.</>
         )}
       </ConfirmDialog>
+    </div>
+  );
+}
+
+/** What a delete takes with it. Shown before the person is deleted for good. */
+function DeleteWarning({ name, preview }: { name: string; preview: Extract<DeletePreview, { ok: true }> | null }) {
+  if (!preview) return <>Checking what <b>{name}</b> is linked to…</>;
+  const parts = (
+    [
+      [preview.orders, "order", "orders"],
+      [preview.invoices, "bill", "bills"],
+      [preview.returns, "return", "returns"],
+      [preview.receipts, "payment received", "payments received"],
+      [preview.deliveries, "delivery", "deliveries"],
+    ] as [number, string, string][]
+  ).filter(([n]) => n > 0);
+  if (!parts.length) return <><b>{name}</b> and their login are deleted.</>;
+  return (
+    <div className="space-y-2.5">
+      <p>
+        <b>{name}</b>, their login and everything linked to them are deleted:
+      </p>
+      <ul className="list-inside list-disc">
+        {parts.map(([n, one, many]) => (
+          <li key={one}>
+            <b className="tabular-nums">{n}</b> {n === 1 ? one : many}
+          </li>
+        ))}
+      </ul>
+      <p className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-red-900">
+        <ShieldAlertIcon className="mt-0.5 size-4 shrink-0" aria-hidden />
+        <span>Stock, shop balances and sales reports change. This can’t be undone.</span>
+      </p>
+      {preview.shops > 0 && <p className="text-muted-foreground">{preview.shops} shops stay, without a salesperson.</p>}
     </div>
   );
 }
@@ -648,7 +687,7 @@ function PersonForm({
 }
 
 /** The one-time link, with copy + WhatsApp share. Shown once: only a hash is kept on the server. */
-function ShareLink({ link, onClose }: { link: ShareableLink | null; onClose: () => void }) {
+export function ShareLink({ link, onClose }: { link: ShareableLink | null; onClose: () => void }) {
   const [copied, setCopied] = useState(false);
   if (!link) return null;
   const invite = link.kind === "invite";

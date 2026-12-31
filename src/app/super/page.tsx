@@ -1,6 +1,7 @@
-import { desc, eq, sql } from "drizzle-orm";
+import { asc, desc, eq, sql } from "drizzle-orm";
 import type { Metadata } from "next";
 import { connection } from "next/server";
+import { AdminResetLinks, type BusinessAdmin } from "@/components/AdminResetLinks";
 import { PaymentEditor } from "@/components/PaymentEditor";
 import { TrialEditor } from "@/components/TrialEditor";
 import { Badge, Card, PageHeader, Stat } from "@/components/ui";
@@ -51,6 +52,18 @@ export default async function SuperPage() {
     .orderBy(desc(subscriptionPayments.createdAt))
     .limit(100);
 
+  const adminRows = await authDb
+    .select({ id: users.id, distributorId: users.distributorId, name: users.name, email: users.email, phone: users.phone, status: users.status })
+    .from(users)
+    .where(sql`${users.role} = 'admin' or 'admin' = any(${users.roles})`)
+    .orderBy(asc(users.id));
+  const adminsOf = new Map<number, BusinessAdmin[]>();
+  for (const a of adminRows) {
+    const l = adminsOf.get(a.distributorId) ?? [];
+    l.push({ id: a.id, name: a.name, login: a.email ?? a.phone, disabled: a.status === "disabled" });
+    adminsOf.set(a.distributorId, l);
+  }
+
   const list = rows.map((r) => ({ ...r, sub: subscriptionOf({ trialEndsAt: r.trialEndsAt, paidUntil: r.paidUntil }) }));
   const n = (s: "trial" | "active" | "expired") => list.filter((r) => r.sub.status === s).length;
 
@@ -69,6 +82,7 @@ export default async function SuperPage() {
             <thead>
               <tr className="border-b text-left text-xs font-medium text-muted-foreground">
                 <th className="px-4 py-2.5">Business</th>
+                <th className="px-4 py-2.5">Admins</th>
                 <th className="px-4 py-2.5">Status</th>
                 <th className="px-4 py-2.5">Plan</th>
                 <th className="px-4 py-2.5">Ends</th>
@@ -87,6 +101,9 @@ export default async function SuperPage() {
                     <td className="px-4 py-2.5 font-medium">
                       {r.name}
                       <span className="ml-2 text-xs font-normal text-muted-foreground">#{r.id}</span>
+                    </td>
+                    <td className="min-w-56 px-4 py-2.5">
+                      <AdminResetLinks admins={adminsOf.get(r.id) ?? []} />
                     </td>
                     <td className="px-4 py-2.5">
                       {!r.active ? <Badge tone="gray" label="Disabled" /> : r.sub.status === "expired" ? <Badge tone="red" label="Locked" /> : <Badge tone={r.sub.status === "trial" ? "blue" : "green"} label={`${r.sub.daysLeft} days left`} />}
